@@ -1,0 +1,25 @@
+[Unit]
+Description=FurnAI edge ajanı (CNC telemetri)
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=furnai
+Group=furnai
+# dialout: RS-485, gpio/spi/i2c: sensörler
+SupplementaryGroups=dialout gpio spi i2c
+WorkingDirectory=/opt/furnai/iot/edge
+ExecStart=/opt/furnai/venv/bin/python -m furnai_edge.main /etc/furnai/edge.yaml
+Restart=always
+RestartSec=5
+WatchdogSec=0
+StateDirectory=furnai
+ReadWritePaths=/var/lib/furnai
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

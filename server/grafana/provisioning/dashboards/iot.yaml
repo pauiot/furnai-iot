@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: FurnAI IoT
+    folder: FurnAI IoT
+    type: file
+    options: { path: /var/lib/grafana-panolar }

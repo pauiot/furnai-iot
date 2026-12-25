@@ -1,0 +1,8 @@
+# apt: python3-picamera2 python3-opencv hailo-all (AI HAT+ için) — venv --system-site-packages
+# furnai_edge paketi (buffer, uplink, logjson) ortak kullanılır: pip install -e ../edge
+pyserial==3.5
+httpx==0.27.2
+PyYAML==6.0.2
+numpy>=1.26
+onnxruntime>=1.18        # yalnız backend: onnx
+# opencv-contrib-python  # apt paketi yoksa (aruco/ChArUco gerekir, ≥ 4.7)

@@ -1,0 +1,20 @@
+# Eastron SDM630 (Modbus V2) — giriş register'ları (FC04), IEEE754 float32, büyük-endian.
+# Varsayılan haberleşme ayarı cihaz menüsünden okunmalı; bütün hat aynı baud/parite olmalı.
+device: Eastron SDM630
+verified: true
+word_order: big
+max_gap: 4
+
+identity: {}
+
+points:
+  meter_v_l1:        {table: input, address: 0x0000, type: f32}
+  meter_v_l2:        {table: input, address: 0x0002, type: f32}
+  meter_v_l3:        {table: input, address: 0x0004, type: f32}
+  meter_i_l1:        {table: input, address: 0x0006, type: f32}
+  meter_i_l2:        {table: input, address: 0x0008, type: f32}
+  meter_i_l3:        {table: input, address: 0x000A, type: f32}
+  meter_power_w:     {table: input, address: 0x0034, type: f32}
+  meter_pf:          {table: input, address: 0x003E, type: f32}
+  meter_freq_hz:     {table: input, address: 0x0046, type: f32}
+  meter_energy_kwh:  {table: input, address: 0x0156, type: f32}

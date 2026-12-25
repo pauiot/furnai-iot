@@ -1,0 +1,24 @@
+[Unit]
+Description=FurnAI vision (parça muayenesi)
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=furnai
+Group=furnai
+SupplementaryGroups=video dialout gpio
+WorkingDirectory=/opt/furnai/iot/vision
+Environment=PYTHONPATH=/opt/furnai/iot/edge
+ExecStartPre=/bin/sh -c 'echo 1 > /sys/module/imx296/parameters/trigger_mode || true'
+ExecStart=/opt/furnai/venv/bin/python -m furnai_vision.main /etc/furnai/vision.yaml
+Restart=always
+RestartSec=5
+StateDirectory=furnai
+ProtectSystem=strict
+ReadWritePaths=/var/lib/furnai
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

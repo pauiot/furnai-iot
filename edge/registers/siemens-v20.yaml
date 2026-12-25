@@ -1,0 +1,27 @@
+# SINAMICS V20 — Modbus RTU okuma haritası.
+# !!! DOĞRULANMADI: register numaraları ve ölçekler, sürücünüzün firmware sürümüne ait
+# "SINAMICS V20 Operating Instructions → Modbus register mapping" tablosuyla tek tek kontrol edilmelidir.
+# `verified: false` iken ajan her açılışta uyarı yazar ve veriye map_verified=0 ekler.
+# Yalnız OKUMA. Kontrol kelimesi (STW), setpoint vb. yazılabilir register'lar bilinçli olarak listede yok.
+device: Siemens SINAMICS V20
+verified: false
+word_order: big
+max_gap: 0                   # V20 desteklenmeyen register içeren blok okumayı reddedebilir → tek tek oku
+
+identity:                    # açılışta bir kez
+  drive_firmware:   {register: 40001, type: u16, param: r0018}
+  drive_rated_kw:   {register: 40032, type: u16, scale: 0.01, param: r0206}
+
+points:
+  spindle_freq_hz:     {register: 40024, type: s16, scale: 0.01, param: r0024}
+  spindle_rpm:         {register: 40025, type: s16, scale: 1,    param: r0022}
+  spindle_current_a:   {register: 40026, type: u16, scale: 0.01, param: r0027}
+  spindle_torque_nm:   {register: 40027, type: s16, scale: 0.01, param: r0031}
+  spindle_power_kw:    {register: 40028, type: s16, scale: 0.01, param: r0032}
+  drive_energy_kwh:    {register: 40029, type: u16, scale: 1,    param: r0039}
+  dc_bus_v:            {register: 40030, type: u16, scale: 1,    param: r0026}
+  output_voltage_v:    {register: 40033, type: u16, scale: 1,    param: r0025}
+  drive_status_word:   {register: 40110, type: u16,              param: r0052}
+  # Soğutucu sıcaklığı (r0037) ve son hata (r0947) sabit tabloda yoksa parametre kanalıyla okunur; yoksa çıkarın.
+  # vfd_temp_c:        {register: ?, type: s16, scale: 1, param: r0037}
+  # drive_fault_code:  {register: ?, type: u16,          param: r0947}

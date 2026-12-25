@@ -1,0 +1,14 @@
+# Raspberry Pi OS (Bookworm/Trixie) 64-bit, Python 3.11+.
+# venv'i --system-site-packages ile kurun: picamera2, libcamera ve hailo apt paketlerinden gelir.
+pymodbus==3.6.9          # Modbus RTU/TCP (yalnız okuma fonksiyonları kullanılır)
+pyserial==3.5
+asyncua==1.1.5           # SINUMERIK OPC UA
+aiomqtt==2.3.0           # MQTT 5 + TLS
+httpx==0.27.2            # manifest ve görsel yükleme (mTLS)
+PyYAML==6.0.2
+numpy>=1.26
+gpiozero>=2.0            # Pi 5'te lgpio arka ucu
+# İsteğe bağlı sensörler:
+# daqhats                # MCC 172 (MCC'nin deposundan kurulur)
+# adafruit-circuitpython-max31865
+# adafruit-circuitpython-ads1x15

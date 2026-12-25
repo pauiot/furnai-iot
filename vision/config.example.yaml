@@ -1,0 +1,50 @@
+# /etc/furnai/vision.yaml
+device_id: vision-0001           # sertifika CN'i
+station: kenar-bant-cikisi       # sunucuda makine/hat ile eşlenir
+mode: shadow                     # shadow | active
+log_level: INFO
+calibration: /etc/furnai/calibration.npz
+sample_ok_ratio: 0.01
+spool: /var/lib/furnai/vision-spool
+spool_max_gb: 20
+
+camera:
+  index: 0
+  size: [1456, 1088]
+  exposure_us: 300
+  gain: 2.0
+  colour_gains: [1.8, 1.6]
+
+trigger:
+  kind: pico                     # pico | free (serbest çalışma, yalnız test)
+  port: /dev/ttyACM0
+
+model:
+  backend: hailo                 # hailo | onnx | none
+  path: /opt/furnai/models/efficientad-v3.hef
+  version: efficientad-v3
+  tile: 256
+  stride: 224
+  norm_min: 0.0                  # eğitim doğrulama setinden
+  norm_max: 1.0
+
+inspection:
+  dimension_tol_mm: 0.8
+  squareness_tol_deg: 0.3
+  chip_depth_mm: 0.6
+  anomaly_review: 0.5
+  anomaly_nok: 0.75
+  belt_is_dark: true
+
+uplink:
+  host: cihaz.iot.example.com
+  port: 8883
+  api: https://cihaz.iot.example.com
+  ca: /etc/furnai/ca.pem
+  cert: /etc/furnai/device.pem
+  key: /etc/furnai/device.key
+  topic_prefix: furnai/v1
+
+buffer:
+  path: /var/lib/furnai/vision-outbox.db
+  max_mb: 512

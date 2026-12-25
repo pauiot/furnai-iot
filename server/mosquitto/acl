@@ -1,0 +1,16 @@
+# Ingest ve API: bütün cihaz konularını okur, yalnız cmd konularına yazar.
+user ingest
+topic read furnai/v1/#
+topic read $share/ingest/furnai/v1/#
+topic write furnai/v1/+/cmd
+
+# Cihaz (kullanıcı adı = sertifika CN'i): yalnız kendi konularına yazar, yalnız kendi cmd konusunu okur.
+pattern write furnai/v1/%u/telemetry
+pattern write furnai/v1/%u/segment
+pattern write furnai/v1/%u/event
+pattern write furnai/v1/%u/raw
+pattern write furnai/v1/%u/identity
+pattern write furnai/v1/%u/status
+pattern write furnai/v1/%u/vision
+pattern write furnai/v1/%u/vision_evidence
+pattern read furnai/v1/%u/cmd

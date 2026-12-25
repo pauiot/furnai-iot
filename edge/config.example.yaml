@@ -1,0 +1,76 @@
+# /etc/furnai/edge.yaml — her makine için bir tane.
+# Değer adları kanoniktir (bkz. furnai_edge/model.py CANONICAL); register haritaları bu adlara eşlenir.
+
+device:
+  id: edge-0001              # sertifika CN'i ile birebir aynı olmalı (MQTT ACL bu ada göre)
+  log_level: INFO
+
+uplink:
+  host: cihaz.iot.example.com
+  port: 8883
+  api: https://cihaz.iot.example.com   # manifest ve görsel yükleme (sunucu rehberi: CIHAZ_ALAN)
+  ca: /etc/furnai/ca.pem
+  cert: /etc/furnai/device.pem
+  key: /etc/furnai/device.key
+  topic_prefix: furnai/v1
+  batch_seconds: 10
+
+buffer:
+  path: /var/lib/furnai/outbox.db
+  max_mb: 2048
+
+sampling:
+  fast_hz: 10                # anlık görüntü (snapshot) frekansı
+  stale_seconds: 3           # bundan eski değer "yok" sayılır
+  raw_window_seconds: 60     # anomali anında gönderilecek ham pencere
+
+controller:
+  kind: mach_udp             # sinumerik | mach_udp | none
+  # mach_udp: CNC PC ajanından (Mach3/Mach4) gelen paketler
+  listen: 0.0.0.0:47110
+  allowed_sources: [192.168.10.20]
+  hmac_key_file: /etc/furnai/agent.key
+  # sinumerik:
+  # url: opc.tcp://192.168.214.1:4840
+  # user: furnai_ro
+  # password_file: /etc/furnai/opcua.pass
+  # security: Basic256Sha256,SignAndEncrypt,/etc/furnai/opcua-client.der,/etc/furnai/opcua-client.pem
+  # poll_hz: 5
+
+modbus:
+  - name: spindle_vfd
+    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_XXXXXXXX-if00-port0
+    baudrate: 9600
+    parity: E
+    stopbits: 1
+    unit: 1
+    poll_hz: 5
+    map: registers/siemens-v20.yaml
+  - name: energy_meter
+    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_XXXXXXXX-if00-port0   # aynı hat, aynı ayarlar
+    baudrate: 9600
+    parity: E
+    stopbits: 1
+    unit: 2
+    poll_hz: 2
+    map: registers/eastron-sdm630.yaml
+
+sensors:
+  onewire:                   # DS18B20 kimliği → kanonik ad
+    28-0000000a1b2c: temp_cabinet_c
+    28-0000000d4e5f: temp_ambient_c
+  max31865:
+    cs_pin: D5
+    name: temp_spindle_c
+  digital_inputs:            # GPIO → kanonik ad (optokuplör: aktif düşük)
+    17: atc_clamped
+    27: air_pressure_ok
+    22: door_closed
+  vibration:
+    driver: mcc172
+    address: 0
+    channels: [0]
+    sensitivity_mv_per_g: 100
+    sample_rate: 25600
+    burst_seconds: 1.0
+    every_seconds: 10

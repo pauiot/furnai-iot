@@ -1,0 +1,11 @@
+apiVersion: 1
+datasources:
+  - name: FurnAI IoT
+    uid: furnai-iot
+    type: grafana-postgresql-datasource
+    url: db:5432
+    user: iot_grafana
+    isDefault: true
+    editable: false
+    secureJsonData: { password: $GRAFANA_DB_SIFRE }
+    jsonData: { database: furnai_iot, sslmode: disable, timescaledb: true, maxOpenConns: 5 }

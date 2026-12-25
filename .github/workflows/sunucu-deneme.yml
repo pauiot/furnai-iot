@@ -1,0 +1,29 @@
+name: IoT sunucu denemesi
+
+# server/ kurulum paketini geçici Ubuntu makinesinde baştan sona dener. Gizli değer kullanmaz.
+# Koşu ~6 dk.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["server/**", "tests/sunucu_deneme.sh", ".github/workflows/sunucu-deneme.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sunucu-deneme-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deneme:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - run: shellcheck -S warning server/kurulum/furnai-iot server/kurulum/*.sh tests/sunucu_deneme.sh
+      - if: always()
+        run: GECICI_MAKINE=evet tests/sunucu_deneme.sh

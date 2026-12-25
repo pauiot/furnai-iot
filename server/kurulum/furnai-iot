@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# FurnAI IoT sunucu komutu. Kurulumda /usr/local/sbin/furnai-iot olarak yerleşir.
+# Yetki sınırı sudoers'tadır: yönetici hepsini, geliştirici yalnız durum / log / yeniden-baslat çalıştırır.
+set -euo pipefail
+umask 077
+
+KOD=/opt/furnai-iot
+AYAR=/etc/furnai-iot
+CA=$AYAR/ca
+PKI=$AYAR/pki
+VERI=/var/lib/furnai-iot
+ANAHTAR=/etc/ssh/furnai-anahtar
+SIFRE=/root/furnai-iot-sifreler
+DB_IMAJ=timescale/timescaledb:2.32.3-pg17
+RESTIC_IMAJ=restic/restic:0.20.0
+SERVISLER="db mqtt ingest api caddy grafana"
+
+hata() { echo "HATA: $*" >&2; exit 1; }
+bilgi() { echo "• $*"; }
+kayit() { logger -t furnai-iot -- "${SUDO_USER:-root}: $*" 2>/dev/null || true; }
+onay_ister() { [ "${1:-}" = "--onayla" ] || hata "$2 Devam etmek için komutun sonuna --onayla ekleyin."; }
+
+[ "$(id -u)" = 0 ] || hata "sudo ile çalıştırın: sudo furnai-iot ${1:-}"
+[ -f "$AYAR/ayar.env" ] || hata "Kurulum tamamlanmamış ($AYAR/ayar.env yok)."
+# shellcheck disable=SC1091  # dosyayı kurulum üretir; değerler ayar_yaz içinde güvenli karakterlerle sınırlıdır.
+set -a; . "$AYAR/ayar.env"; set +a
+
+dc() { docker compose --project-directory "$KOD" --env-file "$AYAR/ayar.env" -f "$KOD/docker-compose.yml" "$@"; }
+sql() { dc exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d furnai_iot "$@"; }
+servis_mi() { case " $SERVISLER " in *" $1 "*) ;; *) hata "Bilinmeyen servis: $1 (olanlar: $SERVISLER)";; esac; }
+
+ayar_yaz() { # ayar_yaz AD DEGER
+  local izinli='^[A-Za-z0-9/+=_.:@?&%~-]*$'
+  [[ "$2" =~ $izinli ]] || hata "$1 değerinde izin verilmeyen karakter var."
+  local gecici; gecici=$(mktemp "$AYAR/.ayar.XXXXXX")
+  grep -v "^$1=" "$AYAR/ayar.env" > "$gecici" || true
+  printf "%s='%s'\n" "$1" "$2" >> "$gecici"
+  chmod 600 "$gecici"; mv "$gecici" "$AYAR/ayar.env"
+  export "$1=$2"
+}
+
+# ------------------------------------------------------------------------------------------------ durum
+komut_durum() {
+  dc ps --format 'table {{.Service}}\t{{.Status}}'
+  echo; echo "Cihazlar:"
+  sql -P pager=off -c "SELECT id AS cihaz, machine_id AS makine, CASE WHEN status='revoked' THEN 'iptal' WHEN online THEN 'bağlı' ELSE 'bağlı değil' END AS durum, to_char(last_seen AT TIME ZONE 'Europe/Istanbul','DD.MM.YYYY HH24:MI') AS son_gorulme FROM devices ORDER BY id"
+  if [ "${YEDEK:-}" = kapali ]; then echo "Yedek     : kapalı"
+  else
+    echo "Son yedek : $(cat "$VERI/son-yedek" 2>/dev/null || echo 'HENÜZ YOK')"
+    echo "Son deneme: $(cat "$VERI/son-geri-yukleme-denemesi" 2>/dev/null || echo 'HENÜZ YOK')"
+  fi
+  df -h / | awk 'NR==2 {print "Disk      : " $5 " dolu, " $4 " boş"}'
+}
+komut_log() { servis_mi "${1:-}"; dc logs --no-log-prefix --tail 200 "$1"; }
+komut_yeniden_baslat() { servis_mi "${1:-}"; kayit "yeniden-baslat $1"; dc restart "$1"; }
+
+# Sorunları yazar; sorun varsa 1 döner. Zamanlayıcı --uyar ile çağırır: yalnız durum değişince mesaj gönderir.
+saglik_denetle() {
+  local s sorun=0 saat
+  for s in $SERVISLER; do
+    [ "$(docker inspect -f '{{.State.Running}}' "furnai-iot-$s-1" 2>/dev/null)" = true ] || { echo "$s çalışmıyor"; sorun=1; }
+  done
+  [ "$(docker inspect -f '{{.State.Health.Status}}' furnai-iot-api-1 2>/dev/null)" = healthy ] || { echo "API yanıt vermiyor"; sorun=1; }
+  # mosquitto_sub bağlanıp süre dolunca 27 döner; sertifikasız bağlantı buraya hiç gelmemeli.
+  s=0; dc exec -T mqtt mosquitto_sub -h localhost -p 8883 --cafile /mosquitto/certs/ca.pem -t x -W 2 >/dev/null 2>&1 </dev/null || s=$?
+  if [ $s = 0 ] || [ $s = 27 ]; then echo "MQTT sertifikasız bağlantıyı kabul ediyor"; sorun=1; fi
+  mqtt_dene || { echo "MQTT sertifikalı bağlantıyı kabul etmiyor"; sorun=1; }
+  for s in mqtt/server.pem servis/ingest.pem; do
+    openssl x509 -checkend $((30*86400)) -noout -in "$PKI/$s" >/dev/null || { echo "$s sertifikası 30 gün içinde bitiyor (furnai-iot sertifika-yenile)"; sorun=1; }
+  done
+  [ "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -lt "${DISK_SINIR:-85}" ] || { echo "Disk %${DISK_SINIR:-85} sınırının üstünde"; sorun=1; }
+  if [ "${YEDEK:-}" = kapali ]; then :
+  elif [ -z "${YEDEK_DEPO:-}" ]; then echo "Yedek deposu tanımlı değil (furnai-iot ayar)"; sorun=1
+  else
+    saat=$(( ($(date +%s) - $(stat -c %Y "$VERI/son-yedek" 2>/dev/null || echo 0)) / 3600 ))
+    [ "$saat" -lt 26 ] || { echo "Son 26 saatte yedek alınmadı"; sorun=1; }
+  fi
+  return $sorun
+}
+mqtt_dene() {
+  docker run --rm --network furnai-iot_ic --user 65534 -v "$PKI/servis:/c:ro" --entrypoint mosquitto_pub eclipse-mosquitto:2.0.23 \
+    -h mqtt -p 8883 --cafile /c/ca.pem --cert /c/ingest.pem --key /c/ingest.key -i saglik -t furnai/v1/saglik/cmd -m '{}' -q 1 >/dev/null 2>&1
+}
+komut_saglik() {
+  local cikti kod=0 onceki
+  cikti=$(saglik_denetle) || kod=1
+  [ $kod = 0 ] && cikti="Her şey çalışıyor."
+  echo "$cikti"
+  if [ "${1:-}" = "--uyar" ]; then
+    onceki=$(cat "$VERI/son-saglik" 2>/dev/null || true)
+    if [ "$cikti" != "$onceki" ]; then
+      printf '%s\n' "$cikti" > "$VERI/son-saglik"
+      uyar "FurnAI IoT ($IOT_ALAN): $cikti"
+    fi
+  fi
+  return $kod
+}
+uyar() {
+  [ -n "${UYARI_URL:-}" ] || return 0
+  jq -n --arg text "$1" '{text:$text}' | curl -fsS -m 15 -H 'Content-Type: application/json' -d @- -K <(printf 'url = "%s"\n' "$UYARI_URL") >/dev/null || kayit "uyarı gönderilemedi"
+}
+
+komut_uyar_birim() { uyar "FurnAI IoT ($IOT_ALAN): zamanlanmış iş başarısız: ${1:-?} (ayrıntı: journalctl -u ${1:-?})"; }
+
+# ------------------------------------------------------------------------------------------------ sertifika
+ca_conf() {
+  cat <<CONF
+[ca]
+default_ca = k
+[k]
+dir = $CA
+database = $CA/index.txt
+new_certs_dir = $CA/verilen
+serial = $CA/serial
+crlnumber = $CA/crlnumber
+certificate = $CA/ca.pem
+private_key = $CA/ca.key
+default_md = sha256
+default_days = 825
+default_crl_days = 3650
+unique_subject = no
+copy_extensions = none
+policy = p
+[p]
+commonName = supplied
+organizationName = optional
+[cihaz]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+[sunucu]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+subjectAltName = DNS:${CIHAZ_ALAN},DNS:mqtt,DNS:localhost
+CONF
+}
+imzala() { # imzala <csr> <cn> <cihaz|sunucu> <çıktı>
+  openssl ca -batch -notext -config <(ca_conf) -extensions "$3" -subj "/CN=$2/O=FurnAI IoT" -in "$1" -out "$4" 2>"$VERI/imza.log" \
+    || { cat "$VERI/imza.log" >&2; hata "Sertifika imzalanamadı."; }
+}
+crl_yaz() { openssl ca -gencrl -config <(ca_conf) -out "$CA/crl.pem" 2>/dev/null; install -m 0444 "$CA/crl.pem" "$PKI/mqtt/crl.pem"; }
+servis_sertifikalari() {
+  local g; g=$(mktemp -d)
+  openssl ecparam -name prime256v1 -genkey -noout -out "$g/server.key"
+  openssl req -new -key "$g/server.key" -subj "/CN=$CIHAZ_ALAN" -out "$g/server.csr"
+  imzala "$g/server.csr" "$CIHAZ_ALAN" sunucu "$g/server.pem"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$g/ingest.key"
+  openssl req -new -key "$g/ingest.key" -subj "/CN=ingest" -out "$g/ingest.csr"
+  imzala "$g/ingest.csr" ingest cihaz "$g/ingest.pem"
+  # Her servis kendi kullanıcısıyla okur: mosquitto 1883, uygulama nobody 65534, caddy root.
+  install -d -m 0755 "$PKI"
+  install -d -m 0500 -o 1883 -g 1883 "$PKI/mqtt"; install -d -m 0500 -o 65534 -g 65534 "$PKI/servis"; install -d -m 0500 "$PKI/caddy"
+  install -m 0400 -o 1883 -g 1883 "$g/server.pem" "$g/server.key" "$CA/ca.pem" "$PKI/mqtt/"
+  install -m 0400 -o 65534 -g 65534 "$g/ingest.pem" "$g/ingest.key" "$CA/ca.pem" "$PKI/servis/"
+  install -m 0400 "$g/server.pem" "$g/server.key" "$CA/ca.pem" "$PKI/caddy/"
+  rm -rf "$g"; crl_yaz
+}
+komut_sertifika_hazirla() { # kurulum çağırır; varsa dokunmaz
+  install -d -m 0700 "$CA" "$CA/verilen"
+  if [ ! -f "$CA/ca.key" ]; then
+    openssl ecparam -name secp384r1 -genkey -noout -out "$CA/ca.key"
+    openssl req -x509 -new -key "$CA/ca.key" -sha384 -days 7300 -subj "/CN=FurnAI IoT Kok/O=FurnAI IoT" \
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out "$CA/ca.pem"
+    : > "$CA/index.txt"; openssl rand -hex 16 > "$CA/serial"; echo 1000 > "$CA/crlnumber"
+  fi
+  [ -f "$PKI/mqtt/server.pem" ] || servis_sertifikalari
+}
+komut_sertifika_yenile() { kayit sertifika-yenile; servis_sertifikalari; dc up -d --wait --force-recreate mqtt caddy ingest api; bilgi "Sunucu sertifikaları yenilendi (cihazlara dokunulmadı)."; }
+
+# ------------------------------------------------------------------------------------------------ makine ve cihaz
+KIMLIK_RE='^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$'
+komut_makine_ekle() {
+  [ $# -eq 4 ] || hata "Kullanım: furnai-iot makine-ekle <müşteri kimliği> <müşteri adı> <makine kimliği> <router|panel_saw|edge_bander|boring|vision_station|other>
+Kimlikler FurnAI'deki şirket ve makine kimliğiyle AYNI olmalı (ADR-421)."
+  [[ "$1" =~ $KIMLIK_RE && "$3" =~ $KIMLIK_RE ]] || hata "Kimlikte yalnız harf, rakam ve . _ : - olabilir."
+  case "$4" in router|panel_saw|edge_bander|boring|vision_station|other) ;; *) hata "Makine türü geçersiz: $4";; esac
+  kayit "makine-ekle $1 $3 $4"
+  sql -v m="$1" -v ad="$2" -v k="$3" -v tur="$4" <<'SQL'
+INSERT INTO customers (id, furnai_tenant_id, name) VALUES (:'m', :'m', :'ad') ON CONFLICT (id) DO NOTHING;
+INSERT INTO machines (id, customer_id, kind) VALUES (:'k', :'m', :'tur');
+SQL
+  bilgi "Makine eklendi: $3"
+}
+komut_cihaz_ekle() {
+  [ $# -eq 4 ] || hata "Kullanım: furnai-iot cihaz-ekle <cihaz kimliği> <makine kimliği> <edge|vision> <cihazdan gelen device.csr>"
+  local id=$1 makine=$2 tur=$3 csr=$4 cikti="$VERI/cihaz/$1"
+  [[ "$id" =~ ^[a-z][a-z0-9-]{2,40}$ ]] || hata "Cihaz kimliği küçük harfle başlar; küçük harf, rakam ve tire içerir (örn. edge-0001)."
+  case "$id" in ingest|saglik) hata "Bu ad sunucuya ayrılmış.";; esac
+  case "$tur" in edge|vision) ;; *) hata "Tür edge ya da vision olmalı.";; esac
+  [ -f "$csr" ] || hata "Dosya yok: $csr"
+  openssl req -in "$csr" -noout -verify 2>/dev/null || hata "CSR geçersiz."
+  [ "$(openssl req -in "$csr" -noout -subject -nameopt multiline | awk -F' = ' '/commonName/{print $2}')" = "$id" ] || hata "CSR'deki ad ($id) değil; dosya başka cihaza ait olabilir."
+  [ "$(sql -At -v k="$makine" <<<"SELECT count(*) FROM machines WHERE id = :'k'")" = 1 ] || hata "Makine kayıtlı değil: $makine (önce makine-ekle)."
+  [ "$(sql -At -v i="$id" <<<"SELECT count(*) FROM devices WHERE id = :'i'")" = 0 ] || hata "Bu kimlik kullanılmış. Yeni cihaza yeni kimlik verin; iptal edilen kimlik geri açılmaz."
+  install -d -m 0700 "$cikti"
+  imzala "$csr" "$id" cihaz "$cikti/device.pem"; cp "$CA/ca.pem" "$cikti/ca.pem"
+  sql -v i="$id" -v k="$makine" -v t="$tur" -v p="$(openssl x509 -in "$cikti/device.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :)" \
+    <<<"INSERT INTO devices (id, machine_id, kind, cert_sha256) VALUES (:'i', :'k', :'t', :'p')"
+  kayit "cihaz-ekle $id $makine $tur"
+  bilgi "Cihaz kayıtlı. Şu iki dosyayı cihazda /etc/furnai altına koyun (gizli değiller):"
+  echo "    $cikti/device.pem"; echo "    $cikti/ca.pem"
+}
+komut_cihaz_iptal() {
+  local id=${1:-}; [[ "$id" =~ ^[a-z][a-z0-9-]{2,40}$ ]] || hata "Kullanım: furnai-iot cihaz-iptal <cihaz kimliği> --onayla"
+  onay_ister "${2:-}" "$id bir daha bağlanamaz; geri alınamaz, cihaz yeni kimlikle yeniden eklenir."
+  local seri bulundu=0
+  # index.txt: V <tab> bitiş <tab> <tab> seri <tab> unknown <tab> /CN=.../O=...
+  while read -r seri; do
+    openssl ca -config <(ca_conf) -revoke "$CA/verilen/$seri.pem" 2>/dev/null </dev/null; bulundu=1
+  done < <(awk -F'\t' -v ad="/CN=$id/O=FurnAI IoT" '$1=="V" && $6==ad {print $4}' "$CA/index.txt")
+  [ $bulundu = 1 ] || hata "Geçerli sertifikası olan böyle bir cihaz yok: $id"
+  sql -v i="$id" <<<"UPDATE devices SET status = 'revoked', online = false WHERE id = :'i'"
+  crl_yaz; dc restart mqtt     # yeniden başlatma açık oturumu da keser
+  kayit "cihaz-iptal $id"; bilgi "$id iptal edildi, bağlantısı kesildi."
+}
+
+# ------------------------------------------------------------------------------------------------ ekip
+komut_ekip_duzenle() {
+  local g; g=$(mktemp); cp "$AYAR/ekip.conf" "$g"; "${EDITOR:-nano}" "$g"
+  ekip_oku "$g" >/dev/null
+  install -m 0600 "$g" "$AYAR/ekip.conf"; rm -f "$g"; komut_ekip_uygula
+}
+ekip_oku() { # denetler; "ad<TAB>rol<TAB>anahtar" yazar
+  local n=0 ad rol anahtar yonetici=0; declare -A roller=()
+  while IFS='|' read -r ad rol anahtar || [ -n "$ad" ]; do
+    n=$((n+1)); ad=$(xargs <<<"${ad%%#*}"); [ -n "$ad" ] || continue
+    rol=$(xargs <<<"${rol:-}"); anahtar=$(sed 's/^[[:space:]]*//;s/[[:space:]]*$//' <<<"${anahtar:-}")
+    [[ "$ad" =~ ^[a-z][a-z0-9]{1,24}$ ]] || hata "ekip.conf satır $n: kullanıcı adı küçük harf ve rakam olmalı, Türkçe harf olmaz: $ad"
+    case "$rol" in yonetici|gelistirici|izleyici) ;; *) hata "ekip.conf satır $n: rol yonetici, gelistirici ya da izleyici olmalı: $rol";; esac
+    [[ "$anahtar" =~ ^(ssh-ed25519|sk-ssh-ed25519@openssh.com|ecdsa-sha2-nistp256|ssh-rsa)\  ]] && ssh-keygen -l -f - <<<"$anahtar" >/dev/null 2>&1 \
+      || hata "ekip.conf satır $n ($ad): SSH açık anahtarı geçersiz. .pub dosyasındaki satırın tamamını yapıştırın."
+    [ "${roller[$ad]:-$rol}" = "$rol" ] || hata "ekip.conf satır $n: $ad iki farklı rolle yazılmış."
+    roller[$ad]=$rol; if [ "$rol" = yonetici ]; then yonetici=1; fi
+    if id "$ad" >/dev/null 2>&1 && ! id -nG "$ad" | grep -qw iot-ekip; then hata "$ad adı sistemde kullanılıyor, başka ad seçin."; fi
+    printf '%s\t%s\t%s\n' "$ad" "$rol" "$anahtar"
+  done < "$1"
+  [ $yonetici = 1 ] || hata "En az bir yonetici olmalı; yoksa sunucuya kimse giremez."
+}
+sifre_uret() { openssl rand -hex 16; }
+# shellcheck disable=SC2120  # --yalniz-hesap yalnız kurulumdan gelir
+komut_ekip_uygula() {
+  local liste ad rol g kabuk d
+  liste=$(ekip_oku "$AYAR/ekip.conf")
+  for g in iot-ekip iot-yonetici iot-gelistirici iot-izleyici; do getent group $g >/dev/null || groupadd --system $g; done
+  install -d -m 0755 "$ANAHTAR"; install -d -m 0700 "$SIFRE"
+  while IFS=$'\t' read -r ad rol; do
+    kabuk=/bin/bash; [ "$rol" = izleyici ] && kabuk=/usr/sbin/nologin
+    id "$ad" >/dev/null 2>&1 || { useradd -m -s "$kabuk" "$ad"; bilgi "Hesap açıldı: $ad ($rol)"; }
+    usermod -s "$kabuk" -e '' -G "iot-ekip,iot-$rol" "$ad"; chmod 0700 "/home/$ad"
+    # Anahtarlar root'un klasöründe durur: kişi kendine yeni anahtar ekleyemez, çıkarılan geri gelmez.
+    d=$(mktemp); awk -F'\t' -v a="$ad" '$1==a {print $3}' <<<"$liste" > "$d"; install -m 0644 "$d" "$ANAHTAR/$ad"; rm -f "$d"
+  done < <(cut -f1,2 <<<"$liste" | sort -u)
+  # Listeden çıkanlar: anahtar silinir, hesap kilitlenir, açık oturum kapanır. Ev klasörü durur.
+  for ad in $(getent group iot-ekip | cut -d: -f4 | tr ',' ' '); do
+    cut -f1 <<<"$liste" | grep -qx "$ad" && continue
+    rm -f "${ANAHTAR:?}/$ad"; usermod -L -e 1 -s /usr/sbin/nologin -G iot-ekip "$ad"; gpasswd -d "$ad" iot-ekip >/dev/null
+    printf '%s\n' "$ad" >> "$AYAR/ayrilanlar"; pkill -KILL -u "$ad" 2>/dev/null || true
+    kayit "ekip: $ad çıkarıldı"; bilgi "Erişim kapatıldı: $ad"
+  done
+  if [ "${1:-}" = --yalniz-hesap ]; then return 0; fi
+  ekip_veritabani "$liste"; ekip_grafana "$liste"; kayit "ekip uygulandı"; bilgi "Ekip yetkileri güncel."
+}
+kisi_sifre_dosyasi() { # kabuğu olan kişi kendi evinden okur; izleyicinin dosyasını yönetici iletir
+  if [ "$2" = izleyici ]; then echo "$SIFRE/$1.txt"; else echo "/home/$1/furnai-sifreler.txt"; fi
+}
+sifre_yaz() { # ad rol başlık şifre
+  local f; f=$(kisi_sifre_dosyasi "$1" "$2"); printf '%s: kullanıcı %s  şifre %s\n' "$3" "$4" "$5" >> "$f"; chmod 0600 "$f"
+  if [ "$2" != izleyici ]; then chown "$1:" "$f"; fi
+}
+ekip_veritabani() {
+  local ad rol grup sifre r
+  while IFS=$'\t' read -r ad rol; do
+    [ "$rol" = izleyici ] && continue
+    r="kisi_$ad"; grup=iot_okur; [ "$rol" = gelistirici ] && grup=iot_gelistirici
+    [ "$rol" = yonetici ] && grup=iot_gelistirici   # yönetici de günlük işte okur; yazmak için `sudo furnai-iot psql`
+    if [ "$(sql -At -v r="$r" <<<"SELECT count(*) FROM pg_roles WHERE rolname = :'r'")" = 0 ]; then
+      sifre=$(sifre_uret); sql <<<"CREATE ROLE $r LOGIN CONNECTION LIMIT 10 PASSWORD '$sifre'; ALTER ROLE $r SET statement_timeout = '5min';"
+      sifre_yaz "$ad" "$rol" "Veritabanı furnai_iot" "$r" "$sifre"
+    fi
+    sql <<<"GRANT $grup TO $r; ALTER ROLE $r LOGIN;"
+  done < <(cut -f1,2 <<<"$1" | sort -u)
+  for r in $(sql -At <<<"SELECT rolname FROM pg_roles WHERE rolname LIKE 'kisi\_%' AND rolcanlogin"); do
+    rol=$(awk -F'\t' -v a="${r#kisi_}" '$1==a {print $2; exit}' <<<"$1"); [ -n "$rol" ] && [ "$rol" != izleyici ] && continue
+    sql <<<"ALTER ROLE $r NOLOGIN; REVOKE iot_gelistirici FROM $r; REVOKE iot_okur FROM $r; SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '$r';" >/dev/null 2>&1
+  done
+}
+komut_sifre_yenile() {
+  local ad=${1:-} rol sifre no
+  rol=$(ekip_oku "$AYAR/ekip.conf" | awk -F'\t' -v a="$ad" '$1==a {print $2; exit}'); [ -n "$rol" ] || hata "Ekipte böyle biri yok: $ad"
+  rm -f "$(kisi_sifre_dosyasi "$ad" "$rol")"
+  if [ "$rol" != izleyici ]; then sifre=$(sifre_uret); sql <<<"ALTER ROLE kisi_$ad PASSWORD '$sifre';"; sifre_yaz "$ad" "$rol" "Veritabanı furnai_iot" "kisi_$ad" "$sifre"; fi
+  no=$(grafana_api GET "/api/users/lookup?loginOrEmail=$ad" | jq -r .id); sifre=$(sifre_uret)
+  grafana_api PUT "/api/admin/users/$no/password" "{\"password\":\"$sifre\"}" >/dev/null; sifre_yaz "$ad" "$rol" Grafana "$ad" "$sifre"
+  kayit "sifre-yenile $ad"; bilgi "Yeni şifreler: $(kisi_sifre_dosyasi "$ad" "$rol")"
+}
+grafana_api() { # yöntem yol [gövde]; yönetici şifresi süreç listesinde görünmesin diye ayar borudan verilir
+  curl -fsS -m 20 -X "$1" "http://127.0.0.1:3000$2" -H 'Content-Type: application/json' \
+    -K <(printf 'user = "admin:%s"\n' "$GRAFANA_ADMIN_SIFRE") ${3:+--data-binary @<(printf '%s' "$3")}
+}
+ekip_grafana() {
+  local ad rol sifre no g i mevcut
+  for i in $(seq 60); do curl -fsS -m 3 http://127.0.0.1:3000/api/health >/dev/null 2>&1 && break; [ "$i" = 60 ] && hata "Grafana açılmadı."; sleep 2; done
+  mevcut=$(grafana_api GET '/api/users?perpage=1000')
+  while IFS=$'\t' read -r ad rol; do
+    case "$rol" in yonetici) g=Admin;; gelistirici) g=Editor;; *) g=Viewer;; esac
+    no=$(jq -r --arg a "$ad" '.[] | select(.login==$a) | .id' <<<"$mevcut")
+    if [ -z "$no" ]; then
+      sifre=$(sifre_uret)
+      no=$(grafana_api POST /api/admin/users "$(printf '%s' "$sifre" | jq -Rc --arg a "$ad" '{name:$a,login:$a,password:.,OrgId:1}')" | jq -r .id)
+      sifre_yaz "$ad" "$rol" Grafana "$ad" "$sifre"
+    else grafana_api POST "/api/admin/users/$no/enable" >/dev/null; fi
+    grafana_api PATCH "/api/org/users/$no" "{\"role\":\"$g\"}" >/dev/null
+  done < <(cut -f1,2 <<<"$1" | sort -u)
+  while IFS=$'\t' read -r no ad; do
+    cut -f1 <<<"$1" | grep -qx "$ad" || { grafana_api POST "/api/admin/users/$no/disable" >/dev/null; grafana_api POST "/api/admin/users/$no/logout" >/dev/null; }
+  done < <(jq -r '.[] | select(.login!="admin") | [.id,.login] | @tsv' <<<"$mevcut")
+}
+
+# ------------------------------------------------------------------------------------------------ SSH
+komut_ssh_uygula() {
+  local kok="PermitRootLogin no" gruplar="iot-yonetici iot-gelistirici iot-izleyici" g
+  install -d -m 0755 "$ANAHTAR" /run/sshd
+  if [ -f "$AYAR/kok-kapali" ]; then rm -f "$ANAHTAR/root"
+  else # ilk kurulum: yeni hesapla giriş denenene kadar root anahtarı çalışır, yoksa hatada dışarıda kalınır
+    kok="PermitRootLogin prohibit-password"; gruplar="root $gruplar"
+    if [ -s /root/.ssh/authorized_keys ]; then install -m 0644 /root/.ssh/authorized_keys "$ANAHTAR/root"; fi
+  fi
+  g=/etc/ssh/sshd_config.d/00-furnai.conf
+  [ -f $g ] && cp $g /run/00-furnai.onceki
+  cat > $g <<CONF
+# furnai-iot yazar; elle değiştirmeyin.
+$kok
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile $ANAHTAR/%u
+AllowGroups $gruplar
+MaxAuthTries 4
+LoginGraceTime 30
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+ClientAliveInterval 60
+ClientAliveCountMax 5
+Match Group iot-yonetici,iot-gelistirici
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:3000 127.0.0.1:5432
+Match Group iot-izleyici
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:3000
+    PermitTTY no
+    ForceCommand /usr/sbin/nologin
+CONF
+  chmod 0644 $g
+  if ! sshd -t; then if [ -f /run/00-furnai.onceki ]; then cp /run/00-furnai.onceki $g; else rm -f $g; fi; hata "SSH ayarı geçersiz, eskisi geri kondu."; fi
+  systemctl reload-or-restart ssh
+}
+komut_kok_kapat() {
+  [ -n "${SUDO_USER:-}" ] && id -nG "$SUDO_USER" | grep -qw iot-yonetici || hata "Bu komutu root değil, yönetici hesabınızla girip çalıştırın (girişin çalıştığını böyle anlıyoruz)."
+  touch "$AYAR/kok-kapali"; komut_ssh_uygula; kayit "root girişi kapatıldı"; bilgi "root ile giriş kapatıldı."
+}
+
+# ------------------------------------------------------------------------------------------------ yedek
+restic() { # RESTIC_* değerleri ortamdan geçer, komut satırında görünmez
+  local bag=(); case "${YEDEK_DEPO:-}" in "") hata "Yedek deposu tanımlı değil: sudo furnai-iot ayar";; /*) bag=(-v "$YEDEK_DEPO:$YEDEK_DEPO");; esac
+  RESTIC_REPOSITORY=$YEDEK_DEPO RESTIC_PASSWORD=$YEDEK_SIFRE AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY:-} AWS_SECRET_ACCESS_KEY=${S3_SECRET_KEY:-} \
+    AWS_DEFAULT_REGION=${S3_REGION:-} \
+    docker run --rm --hostname furnai-iot -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION \
+      -v furnai-iot-restic:/root/.cache/restic -v "$VERI/yedek:/yedek" -v "$AYAR:/ayar:ro" "${bag[@]}" "$RESTIC_IMAJ" "$@"
+}
+komut_yedek_al() {
+  kayit yedek-al; install -d -m 0700 "$VERI/yedek"
+  restic cat config >/dev/null 2>&1 || { bilgi "Yedek deposu ilk kez hazırlanıyor"; restic init -q; }
+  dc exec -T db pg_dumpall -U postgres --roles-only --no-role-passwords > "$VERI/yedek/roller.sql"
+  dc exec -T db pg_dump -U postgres -Fc -Z zstd:3 furnai_iot > "$VERI/yedek/yeni.dump"
+  mv "$VERI/yedek/yeni.dump" "$VERI/yedek/furnai_iot.dump"
+  restic backup -q /yedek /ayar
+  restic forget -q --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
+  date '+%d.%m.%Y %H:%M' > "$VERI/son-yedek"; bilgi "Yedek alındı."
+}
+komut_yedek_listele() { restic snapshots; }
+yedek_indir() { rm -rf "$VERI/yedek/geri"; restic restore -q latest --target /yedek/geri; [ -s "$VERI/yedek/geri/yedek/furnai_iot.dump" ] || hata "Yedekte veritabanı dosyası yok."; }
+geri_oku() { # <docker exec öneki...>  boş furnai_iot veritabanına yükler
+  "$@" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d furnai_iot -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' -c 'SELECT timescaledb_pre_restore()' >/dev/null
+  "$@" pg_restore -U postgres -d furnai_iot "${GERI_EK[@]}" --exit-on-error < "$VERI/yedek/geri/yedek/furnai_iot.dump"
+  "$@" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d furnai_iot -c 'SELECT timescaledb_post_restore()' -c 'ANALYZE' >/dev/null
+}
+SAYIM="SELECT (SELECT count(*) FROM telemetry) || ' ölçüm, ' || (SELECT count(*) FROM segments) || ' kesim, ' || (SELECT count(*) FROM devices) || ' cihaz'"
+komut_yedek_dene() { # canlı veriye dokunmaz: son yedeği geçici veritabanına yükleyip sayar
+  yedek_indir
+  docker rm -f furnai-iot-deneme >/dev/null 2>&1 || true
+  docker run -d --name furnai-iot-deneme --network none --memory 2g -e POSTGRES_PASSWORD="$(sifre_uret)" -e POSTGRES_DB=furnai_iot "$DB_IMAJ" >/dev/null
+  trap 'docker rm -f -v furnai-iot-deneme >/dev/null 2>&1; rm -rf "$VERI/yedek/geri"' EXIT
+  local i; for i in $(seq 60); do docker exec furnai-iot-deneme pg_isready -q -h 127.0.0.1 -U postgres -d furnai_iot && break; [ "$i" = 60 ] && hata "Deneme veritabanı açılmadı."; sleep 2; done
+  GERI_EK=(--no-owner --no-acl); geri_oku docker exec -i furnai-iot-deneme
+  local sonuc; sonuc=$(docker exec furnai-iot-deneme psql -X -At -U postgres -d furnai_iot -c "$SAYIM")
+  echo "$(date '+%d.%m.%Y %H:%M'), $sonuc" > "$VERI/son-geri-yukleme-denemesi"; bilgi "Yedek geri yüklenebiliyor: $sonuc"
+}
+komut_geri_yukle() {
+  onay_ister "${1:-}" "Şu anki veritabanı ve sertifikalar SİLİNİR, yerine son yedek yazılır."
+  kayit geri-yukle; yedek_indir
+  dc stop ingest api grafana caddy mqtt
+  dc exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'DROP DATABASE IF EXISTS furnai_iot WITH (FORCE)' -c 'CREATE DATABASE furnai_iot'
+  # Yeni sunucuda eski kişilerin rolleri yoktur; var olanlar için "already exists" iletisi beklenir.
+  dc exec -T db psql -X -q -U postgres -d postgres < "$VERI/yedek/geri/yedek/roller.sql" >/dev/null 2>&1 || true
+  GERI_EK=(); geri_oku docker compose --project-directory "$KOD" --env-file "$AYAR/ayar.env" -f "$KOD/docker-compose.yml" exec -T db
+  dc exec -T db psql -X -q -U postgres -d postgres -c 'REVOKE ALL ON DATABASE furnai_iot FROM PUBLIC' \
+    -c 'GRANT CONNECT ON DATABASE furnai_iot TO iot_uygulama, iot_okur' -c 'GRANT TEMPORARY ON DATABASE furnai_iot TO iot_uygulama, iot_gelistirici'
+  rm -rf "${CA:?}" "${PKI:?}"; cp -a "$VERI/yedek/geri/ayar/ca" "$CA"; cp -a "$VERI/yedek/geri/ayar/pki" "$PKI"
+  rm -rf "$VERI/yedek/geri"; dc up -d --wait --force-recreate mqtt ingest api caddy grafana
+  sql <<<"ALTER ROLE iot_uygulama LOGIN PASSWORD '$UYGULAMA_DB_SIFRE'; ALTER ROLE iot_grafana LOGIN PASSWORD '$GRAFANA_DB_SIFRE';"
+  komut_ekip_uygula
+  bilgi "Geri yüklendi: $(sql -At -c "$SAYIM")"
+}
+
+# ------------------------------------------------------------------------------------------------ ayar ve bakım
+sor() { # sor AD "soru" [gizli]
+  local yanit mevcut=${!1:-}
+  if [ "${3:-}" = gizli ]; then read -rsp "$2 [$( [ -n "$mevcut" ] && echo 'kayıtlı, boş geç' || echo 'boş')]: " yanit; echo
+  else read -rp "$2 [${mevcut:-boş}]: " yanit; fi
+  [ -z "$yanit" ] || ayar_yaz "$1" "$yanit"
+}
+komut_ayar() {
+  echo "Boş bırakılan değer değişmez. Anahtarlar ekranda görünmez, yalnız bu sunucuda kalır."
+  sor IOT_ALAN "FurnAI'nin bağlanacağı ad"; sor CIHAZ_ALAN "Cihazların bağlanacağı ad"
+  sor S3_ENDPOINT "Object Storage adresi"; sor S3_REGION "Object Storage bölgesi"
+  sor S3_BUCKET "Görsel deposu (bucket)"; sor S3_ACCESS_KEY "Erişim anahtarı" gizli; sor S3_SECRET_KEY "Gizli anahtar" gizli
+  sor YEDEK_DEPO "Yedek deposu (s3:https://ADRES/BUCKET/restic)"; sor YEDEK_SIFRE "Yedek şifresi (yalnız başka sunucudan taşınırken yazın)" gizli
+  sor UYARI_URL "Uyarı adresi (Google Chat ya da Slack webhook)" gizli
+  kayit ayar
+  # Cihaz adı değiştiyse sunucu sertifikası da değişmeli.
+  openssl x509 -in "$PKI/mqtt/server.pem" -noout -ext subjectAltName 2>/dev/null | grep -qw "DNS:$CIHAZ_ALAN" || servis_sertifikalari
+  dc up -d; bilgi "Ayarlar kaydedildi."
+}
+komut_kurtarma_bilgisi() {
+  kayit kurtarma-bilgisi
+  echo "Bu iki satırı parola yöneticinize kaydedin. Sunucu kaybolursa yedek bunlar olmadan AÇILAMAZ."
+  echo "Yedek deposu : ${YEDEK_DEPO:-tanımlı değil}"; echo "Yedek şifresi: $YEDEK_SIFRE"
+}
+komut_psql() { kayit psql; dc exec db psql -U postgres -d furnai_iot; }
+komut_analitik() { case "${1:-}" in takim) dc run --rm -T analitik python tool_wear.py;; bakim) dc run --rm -T analitik python maintenance.py;; *) hata "takim ya da bakim";; esac; }
+komut_sema() { # sql/NNN_*.sql dosyalarını sırayla, her birini bir kez ve tek işlemde uygular
+  sql -c "CREATE TABLE IF NOT EXISTS sema_surumleri (ad text PRIMARY KEY, uygulandi timestamptz NOT NULL DEFAULT now())" 2>/dev/null
+  local f ad
+  for f in "$KOD"/sql/[0-9]*.sql; do
+    ad=$(basename "$f")
+    [ "$(sql -At -v a="$ad" <<<"SELECT count(*) FROM sema_surumleri WHERE ad = :'a'")" = 0 ] || continue
+    { cat "$f"; printf "\nINSERT INTO sema_surumleri (ad) VALUES ('%s');\n" "$ad"; } | sql -1 -f - >/dev/null; bilgi "Şema: $ad"
+  done
+  sql <<<"ALTER ROLE iot_uygulama PASSWORD '$UYGULAMA_DB_SIFRE'; ALTER ROLE iot_grafana PASSWORD '$GRAFANA_DB_SIFRE';"
+}
+
+yardim() {
+  cat <<'Y'
+FurnAI IoT sunucusu — sudo furnai-iot <komut>
+
+  Herkes (geliştirici ve yönetici)
+    durum                       servisler, cihazlar, son yedek, disk
+    log <servis>                son 200 satır (db mqtt ingest api caddy grafana)
+    yeniden-baslat <servis>
+
+  Yönetici
+    saglik                      bütün denetimleri yapar
+    ekip-duzenle                kişi ekle / çıkar / rol değiştir
+    sifre-yenile <kişi>         Grafana ve veritabanı şifresini yeniler
+    makine-ekle, cihaz-ekle, cihaz-iptal
+    yedek-al, yedek-listele, yedek-dene, geri-yukle
+    ayar                        alan adı, depo anahtarları, uyarı adresi
+    kurtarma-bilgisi            yedek şifresi (parola yöneticisine kaydedin)
+    sertifika-yenile, psql, analitik <takim|bakim>
+Y
+}
+komut=${1:-yardim}; shift || true
+case "$komut" in
+  durum|log|yeniden-baslat|saglik|ekip-duzenle|ekip-uygula|ssh-uygula|kok-kapat|sifre-yenile|uyar-birim|makine-ekle|cihaz-ekle|cihaz-iptal|yedek-al|yedek-listele|yedek-dene|geri-yukle|ayar|kurtarma-bilgisi|sertifika-hazirla|sertifika-yenile|psql|analitik|sema)
+    "komut_${komut//-/_}" "$@";;
+  yardim|-h|--help) yardim;;
+  *) yardim; hata "Bilinmeyen komut: $komut";;
+esac

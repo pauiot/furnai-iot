@@ -1,0 +1,41 @@
+# İki ayrı ad: Caddy sertifikayı porta göre değil ada göre seçer; aynı adda hem Let's Encrypt hem kendi kökümüz çalışmaz.
+
+# FurnAI (Cloudflare Worker) → IoT API. Herkesin tanıdığı sertifika + Bearer anahtarı.
+{$IOT_ALAN} {
+	{$KAMU_TLS}
+	request_body {
+		max_size 25MB
+	}
+	# Cihaz uçları bu addan hiç açılmaz.
+	@cihaz path /v1/manifests/* /v1/gcode /v1/uploads/*
+	handle @cihaz {
+		respond 404
+	}
+	handle {
+		reverse_proxy api:8000 {
+			header_up -X-Client-Subject
+		}
+	}
+}
+
+# Edge ve vision cihazları. Bizim kök sertifikamızla imzalı cihaz sertifikası ZORUNLU.
+{$CIHAZ_ALAN} {
+	tls /certs/server.pem /certs/server.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /certs/ca.pem
+		}
+	}
+	request_body {
+		max_size 25MB
+	}
+	@cihaz path /v1/manifests/* /v1/gcode /v1/uploads/*
+	handle @cihaz {
+		reverse_proxy api:8000 {
+			header_up X-Client-Subject {tls_client_subject}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
