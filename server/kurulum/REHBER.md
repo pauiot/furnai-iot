@@ -119,6 +119,11 @@ Kişi eklemek, çıkarmak ya da rol değiştirmek:
 sudo furnai-iot ekip-duzenle
 ```
 
+Anahtar yerine `sifre` yazılan kişi SSH'a şifreyle girer. İlk şifresi sunucuda `/root/furnai-iot-sifreler/AD.txt` içindedir; yönetici
+güvenli yoldan iletir. Kişi ilk girişte en az 12 karakterlik kendi şifresini belirler, bağlantı kapanır, yeni şifreyle yeniden girer.
+Unutulan şifre: `sudo furnai-iot sifre-yenile AD` (veritabanı ve Grafana şifresi de yenilenir). 10 dakikada 5 yanlış deneme adresi 1 saat
+engeller; açmak için `sudo fail2ban-client unban ADRES`. Anahtar daha güvenlidir, özellikle yöneticiler için.
+
 Satırı silinen kişinin SSH, veritabanı ve Grafana erişimi aynı anda kapanır. Hetzner panelinden de ayrıca çıkar.
 
 ## 6. Cihaz ekleme

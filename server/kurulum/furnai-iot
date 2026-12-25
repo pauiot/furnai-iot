@@ -225,35 +225,46 @@ komut_ekip_duzenle() {
   ekip_oku "$g" >/dev/null
   install -m 0600 "$g" "$AYAR/ekip.conf"; rm -f "$g"; komut_ekip_uygula
 }
-ekip_oku() { # denetler; "ad<TAB>rol<TAB>anahtar" yazar
+ekip_oku() { # denetler; "ad<TAB>rol<TAB>anahtar" yazar (anahtar yerine "sifre": SSH'a şifreyle girer)
   local n=0 ad rol anahtar yonetici=0; declare -A roller=()
   while IFS='|' read -r ad rol anahtar || [ -n "$ad" ]; do
     n=$((n+1)); ad=$(xargs <<<"${ad%%#*}"); [ -n "$ad" ] || continue
     rol=$(xargs <<<"${rol:-}"); anahtar=$(sed 's/^[[:space:]]*//;s/[[:space:]]*$//' <<<"${anahtar:-}")
     [[ "$ad" =~ ^[a-z][a-z0-9]{1,24}$ ]] || hata "ekip.conf satır $n: kullanıcı adı küçük harf ve rakam olmalı, Türkçe harf olmaz: $ad"
     case "$rol" in yonetici|gelistirici|izleyici) ;; *) hata "ekip.conf satır $n: rol yonetici, gelistirici ya da izleyici olmalı: $rol";; esac
-    [[ "$anahtar" =~ ^(ssh-ed25519|sk-ssh-ed25519@openssh.com|ecdsa-sha2-nistp256|ssh-rsa)\  ]] && ssh-keygen -l -f - <<<"$anahtar" >/dev/null 2>&1 \
+    if [ "$anahtar" = sifre ]; then
+      [ "$rol" != izleyici ] || hata "ekip.conf satır $n ($ad): izleyici şifreyle giremez, SSH açık anahtarı gerekir."
+    else [[ "$anahtar" =~ ^(ssh-ed25519|sk-ssh-ed25519@openssh.com|ecdsa-sha2-nistp256|ssh-rsa)\  ]] && ssh-keygen -l -f - <<<"$anahtar" >/dev/null 2>&1 \
       || hata "ekip.conf satır $n ($ad): SSH açık anahtarı geçersiz. .pub dosyasındaki satırın tamamını yapıştırın."
+    fi
     [ "${roller[$ad]:-$rol}" = "$rol" ] || hata "ekip.conf satır $n: $ad iki farklı rolle yazılmış."
-    roller[$ad]=$rol; if [ "$rol" = yonetici ]; then yonetici=1; fi
+    roller[$ad]=$rol; if [ "$rol" = yonetici ] && [ "$anahtar" != sifre ]; then yonetici=1; fi
     if id "$ad" >/dev/null 2>&1 && ! id -nG "$ad" | grep -qw iot-ekip; then hata "$ad adı sistemde kullanılıyor, başka ad seçin."; fi
     printf '%s\t%s\t%s\n' "$ad" "$rol" "$anahtar"
   done < "$1"
-  [ $yonetici = 1 ] || hata "En az bir yonetici olmalı; yoksa sunucuya kimse giremez."
+  [ $yonetici = 1 ] || hata "SSH anahtarıyla giren en az bir yonetici olmalı; yoksa güncelleme yapılamaz, şifre unutulursa sunucuya kimse giremez."
 }
 sifre_uret() { openssl rand -hex 16; }
+ssh_sifre_ver() { # ilk şifre yalnız root'un klasörüne yazılır; kişi ilk girişte değiştirmek zorundadır
+  local s; s=$(sifre_uret); chpasswd <<<"$1:$s"; chage -d 0 "$1"
+  printf 'SSH ilk şifre: kullanıcı %s  şifre %s\n' "$1" "$s" > "$SIFRE/$1.txt"; chmod 0600 "$SIFRE/$1.txt"
+  kayit "ssh ilk şifre: $1"; bilgi "İlk SSH şifresi: $SIFRE/$1.txt"
+}
 # shellcheck disable=SC2120  # --yalniz-hesap yalnız kurulumdan gelir
 komut_ekip_uygula() {
-  local liste ad rol g kabuk d
+  local liste ad rol g kabuk d sifreli
   liste=$(ekip_oku "$AYAR/ekip.conf")
-  for g in iot-ekip iot-yonetici iot-gelistirici iot-izleyici; do getent group $g >/dev/null || groupadd --system $g; done
+  for g in iot-ekip iot-yonetici iot-gelistirici iot-izleyici iot-sifre; do getent group $g >/dev/null || groupadd --system $g; done
   install -d -m 0755 "$ANAHTAR"; install -d -m 0700 "$SIFRE"
   while IFS=$'\t' read -r ad rol; do
     kabuk=/bin/bash; [ "$rol" = izleyici ] && kabuk=/usr/sbin/nologin
     id "$ad" >/dev/null 2>&1 || { useradd -m -s "$kabuk" "$ad"; bilgi "Hesap açıldı: $ad ($rol)"; }
-    usermod -s "$kabuk" -e '' -G "iot-ekip,iot-$rol" "$ad"; chmod 0700 "/home/$ad"
+    sifreli=; awk -F'\t' -v a="$ad" '$1==a && $3=="sifre" {v=1} END {exit !v}' <<<"$liste" && sifreli=,iot-sifre
+    usermod -s "$kabuk" -e '' -G "iot-ekip,iot-$rol$sifreli" "$ad"; chmod 0700 "/home/$ad"
     # Anahtarlar root'un klasöründe durur: kişi kendine yeni anahtar ekleyemez, çıkarılan geri gelmez.
-    d=$(mktemp); awk -F'\t' -v a="$ad" '$1==a {print $3}' <<<"$liste" > "$d"; install -m 0644 "$d" "$ANAHTAR/$ad"; rm -f "$d"
+    d=$(mktemp); awk -F'\t' -v a="$ad" '$1==a && $3!="sifre" {print $3}' <<<"$liste" > "$d"; install -m 0644 "$d" "$ANAHTAR/$ad"; rm -f "$d"
+    if [ -n "$sifreli" ]; then [ "$(passwd -S "$ad" | cut -d' ' -f2)" = P ] || ssh_sifre_ver "$ad"
+    elif [ "$(passwd -S "$ad" | cut -d' ' -f2)" = P ]; then usermod -L "$ad"; chage -d -1 "$ad"; rm -f "$SIFRE/$ad.txt"; fi
   done < <(cut -f1,2 <<<"$liste" | sort -u)
   # Listeden çıkanlar: anahtar silinir, hesap kilitlenir, açık oturum kapanır. Ev klasörü durur.
   for ad in $(getent group iot-ekip | cut -d: -f4 | tr ',' ' '); do
@@ -296,6 +307,7 @@ komut_sifre_yenile() {
   if [ "$rol" != izleyici ]; then sifre=$(sifre_uret); sql <<<"ALTER ROLE kisi_$ad PASSWORD '$sifre';"; sifre_yaz "$ad" "$rol" "Veritabanı furnai_iot" "kisi_$ad" "$sifre"; fi
   no=$(grafana_api GET "/api/users/lookup?loginOrEmail=$ad" | jq -r .id); sifre=$(sifre_uret)
   grafana_api PUT "/api/admin/users/$no/password" "{\"password\":\"$sifre\"}" >/dev/null; sifre_yaz "$ad" "$rol" Grafana "$ad" "$sifre"
+  if id -nG "$ad" | grep -qw iot-sifre; then ssh_sifre_ver "$ad"; fi
   kayit "sifre-yenile $ad"; bilgi "Yeni şifreler: $(kisi_sifre_dosyasi "$ad" "$rol")"
 }
 grafana_api() { # yöntem yol [gövde]; yönetici şifresi süreç listesinde görünmesin diye ayar borudan verilir
@@ -346,6 +358,8 @@ AllowAgentForwarding no
 AllowTcpForwarding no
 ClientAliveInterval 60
 ClientAliveCountMax 5
+Match Group iot-sifre
+    PasswordAuthentication yes
 Match Group iot-yonetici,iot-gelistirici
     AllowTcpForwarding local
     PermitOpen 127.0.0.1:3000 127.0.0.1:5432
