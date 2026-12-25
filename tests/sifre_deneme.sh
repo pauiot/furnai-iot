@@ -34,12 +34,28 @@ olmaz "ilk şifre değiştirilmeden komut çalışmaz" P "$ILK" deniz true
 cat > "$T/degistir.exp" <<'X'
 set timeout 20; lassign $argv ilk yeni bilinen
 spawn ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$bilinen -o PubkeyAuthentication=no deniz@127.0.0.1
-proc bekle {desen} { expect -nocase -re $desen {} timeout { puts "\nZAMAN AŞIMI: $desen"; exit 2 } eof { puts "\nKAPANDI: $desen"; exit 3 } }
+proc bekle {desen} {
+  expect {
+    -nocase -re $desen {}
+    timeout { puts "\nZAMAN AŞIMI: $desen"; exit 2 }
+    eof { puts "\nKAPANDI: $desen"; exit 3 }
+  }
+}
 bekle {password: ?$}; send -- "$ilk\r"
 bekle {current password: ?$}; send -- "$ilk\r"
 bekle {new password: ?$}; send -- "$yeni\r"
-expect { -nocase -re {bad password} { puts "\nRED"; exit 4 } -nocase -re {retype[^\n]*: ?$} { send -- "$yeni\r" } timeout { exit 2 } }
-expect { -nocase -re {updated successfully} { exit 0 } timeout { exit 2 } eof { exit 3 } }
+expect {
+  -nocase -re {bad password} { puts "\nRED"; exit 4 }
+  -nocase -re {retype[^\n]*: ?$} { send -- "$yeni\r" }
+  timeout { exit 2 }
+  eof { exit 3 }
+}
+expect {
+  -nocase -re {updated successfully} { exit 0 }
+  timeout { exit 2 }
+  eof { exit 3 }
+}
+exit 5
 X
 DEGIS() { timeout 60 expect "$T/degistir.exp" "$ILK" "$1" "$T/bilinen"; }
 KISA() { DEGIS "kisa1Kx"; [ $? = 4 ]; }
