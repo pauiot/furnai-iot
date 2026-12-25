@@ -272,3 +272,9 @@ python tests/test_core.py && python tests/test_vision.py
 Ayrıntılı donanım ve devreler: [`docs/DONANIM.md`](docs/DONANIM.md) · Vision: [`docs/VISION.md`](docs/VISION.md) ·
 Bütün mimari ve kod açıklaması (PDF, 31 sayfa): [`docs/FurnAI-IoT-Mimari.pdf`](docs/FurnAI-IoT-Mimari.pdf) —
 yeniden üretmek için: `python docs/tools/build_pdf.py . docs/FurnAI-IoT-Mimari.pdf` (reportlab, macOS Arial/Menlo).
+
+---
+
+## Lisans
+
+[MIT](LICENSE)
