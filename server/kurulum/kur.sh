@@ -40,10 +40,6 @@ paketler=(jq curl openssl ufw fail2ban unattended-upgrades nano libpam-pwquality
 docker compose version >/dev/null 2>&1 || paketler+=(docker.io docker-compose-v2 docker-buildx)
 apt-get install -yq "${paketler[@]}" >/dev/null
 systemctl enable -q --now docker fail2ban
-# Şifreyle giren kişi varsa: kendi belirlediği şifre en az 12 karakter; 10 dakikada 5 yanlış deneme adresi 1 saat engeller.
-install -d -m 0755 /etc/security/pwquality.conf.d; echo "minlen = 12" > /etc/security/pwquality.conf.d/furnai.conf; chmod 0644 /etc/security/pwquality.conf.d/furnai.conf
-printf '[sshd]\nenabled = true\nmaxretry = 5\nfindtime = 10m\nbantime = 1h\n' > /etc/fail2ban/jail.d/furnai.local; chmod 0644 /etc/fail2ban/jail.d/furnai.local
-systemctl restart fail2ban
 timedatectl set-timezone Europe/Istanbul
 cat > /etc/apt/apt.conf.d/52furnai <<'C'
 APT::Periodic::Update-Package-Lists "1";

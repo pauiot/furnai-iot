@@ -48,26 +48,6 @@ olmaz "geliştirici canlı veriyi değiştiremez" PG "DELETE FROM machines"
 gecti "geliştirici calisma alanında tablo açar" PG "CREATE TABLE calisma.dene AS SELECT 1 AS a"
 olmaz "geliştirici yalnız izinli porta tünel açar" bash -c "exec 3<>/dev/tcp/127.0.0.1/18883 && timeout 3 openssl s_client -connect 127.0.0.1:18883 </dev/null | grep -q BEGIN"
 
-echo; echo "== Şifreyle giriş"
-sudo apt-get install -yq sshpass >/dev/null
-echo "deniz | yonetici | sifre" | sudo tee -a /etc/furnai-iot/ekip.conf >/dev/null
-gecti "şifreli yönetici eklenir" $F ekip-uygula
-ILKS=$(sudo awk '/^SSH ilk/ {print $NF}' /root/furnai-iot-sifreler/deniz.txt); YENI="Kavak-7391-masa-tornavida"
-P() { SSHPASS=$1 sshpass -e ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o HostName=127.0.0.1 "${@:2}"; }
-olmaz "yanlış şifre reddedilir" P yanlis-sifre deniz@sunucu true
-olmaz "ilk şifre değiştirilmeden komut çalışmaz" P "$ILKS" deniz@sunucu true
-{ sleep 4; echo "$ILKS"; sleep 2; echo kisa; sleep 2; } | P "$ILKS" -tt deniz@sunucu >"$T/kisa" 2>&1
-gecti "kısa şifre kabul edilmez" grep -qiE 'BAD PASSWORD|shorter' "$T/kisa"
-{ sleep 4; echo "$ILKS"; sleep 2; echo "$YENI"; sleep 2; echo "$YENI"; sleep 3; } | P "$ILKS" -tt deniz@sunucu >"$T/degis" 2>&1
-gecti "yeni şifreyle girer ve sudo kullanır" P "$YENI" deniz@sunucu sudo id
-olmaz "ilk şifre artık geçmez" P "$ILKS" deniz@sunucu true
-gecti "tekrar uygulamak şifreyi değiştirmez" bash -c "$F ekip-uygula && [ \"\$(sudo passwd -S deniz | cut -d' ' -f2)\" = P ]"
-gecti "tekrardan sonra da aynı şifre geçer" P "$YENI" deniz@sunucu true
-olmaz "anahtarlı kişiye şifre sorulmaz" bash -c "ssh -v -o BatchMode=yes -o PubkeyAuthentication=no bilal@127.0.0.1 2>&1 | grep -q 'can continue: .*password'"
-gecti "yanlış deneme koruması açık (1 saat)" bash -c "[ \"\$(sudo fail2ban-client get sshd bantime)\" = 3600 ]"
-sudo sed -i '/^deniz/d' /etc/furnai-iot/ekip.conf; gecti "şifreli yönetici çıkarılır" $F ekip-uygula
-olmaz "çıkarılan kişinin şifresi geçmez" P "$YENI" deniz@sunucu true
-
 echo; echo "== Cihaz"
 gecti "makine kaydı" $F makine-ekle t-1 "Deneme Mobilya" router-1 router
 cihaz() { openssl ecparam -name prime256v1 -genkey -noout -out "$T/$1.key"; openssl req -new -key "$T/$1.key" -subj "/CN=$1/O=FurnAI IoT" -out "$T/$1.csr"; $F cihaz-ekle "$1" router-1 edge "$T/$1.csr" && sudo cat "/var/lib/furnai-iot/cihaz/$1/device.pem" > "$T/$1.pem" && sudo cat "/var/lib/furnai-iot/cihaz/$1/ca.pem" > "$T/ca.pem"; }

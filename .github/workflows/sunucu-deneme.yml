@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["server/**", "tests/sunucu_deneme.sh", ".github/workflows/sunucu-deneme.yml"]
+    paths: ["server/**", "tests/*_deneme.sh", ".github/workflows/sunucu-deneme.yml"]
 
 permissions:
   contents: read
@@ -24,6 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
-      - run: shellcheck -S warning server/kurulum/furnai-iot server/kurulum/*.sh tests/sunucu_deneme.sh
+      - run: shellcheck -S warning server/kurulum/furnai-iot server/kurulum/*.sh tests/*_deneme.sh
       - if: always()
         run: GECICI_MAKINE=evet tests/sunucu_deneme.sh
+  sifre:   # şifreyle SSH girişi; Docker gerekmez, ~1 dk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - run: GECICI_MAKINE=evet tests/sifre_deneme.sh

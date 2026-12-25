@@ -372,6 +372,11 @@ CONF
   chmod 0644 $g
   if ! sshd -t; then if [ -f /run/00-furnai.onceki ]; then cp /run/00-furnai.onceki $g; else rm -f $g; fi; hata "SSH ayarı geçersiz, eskisi geri kondu."; fi
   systemctl reload-or-restart ssh
+  # Şifreyle girenler için: kendi belirledikleri şifre en az 12 karakter; 10 dakikada 5 yanlış deneme adresi 1 saat engeller.
+  install -d -m 0755 /etc/security/pwquality.conf.d
+  echo "minlen = 12" > /etc/security/pwquality.conf.d/furnai.conf; chmod 0644 /etc/security/pwquality.conf.d/furnai.conf
+  g=/etc/fail2ban/jail.d/furnai.local; printf '[sshd]\nenabled = true\nmaxretry = 5\nfindtime = 10m\nbantime = 1h\n' > $g.yeni
+  if cmp -s $g.yeni $g; then rm -f $g.yeni; else chmod 0644 $g.yeni; mv $g.yeni $g; systemctl restart fail2ban; fi
 }
 komut_kok_kapat() {
   [ -n "${SUDO_USER:-}" ] && id -nG "$SUDO_USER" | grep -qw iot-yonetici || hata "Bu komutu root değil, yönetici hesabınızla girip çalıştırın (girişin çalıştığını böyle anlıyoruz)."
