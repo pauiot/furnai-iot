@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -79,6 +79,27 @@ class TextCommandRequest(BaseModel):
 
 class SimpleActionRequest(BaseModel):
     source_device: str = Field(default="operator-web", max_length=64)
+
+
+def require_operator(request: Request) -> None:
+    """OPERATOR_PIN tanımlıysa tüm /api/* yönetim ve komut uçlarını korur."""
+    expected = settings.operator_pin.strip()
+    if not expected:
+        return
+
+    provided = (request.headers.get("x-operator-pin") or "").strip()
+    if not provided:
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            provided = auth_header[7:].strip()
+    if not provided:
+        provided = (request.query_params.get("pin") or "").strip()
+
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Operatör şifresi (OPERATOR_PIN) gerekli veya hatalı.",
+        )
 
 
 def _new_command_id() -> str:
@@ -228,6 +249,11 @@ async def serve_index() -> FileResponse:
     )
 
 
+@app.get("/api/auth/info")
+async def get_auth_info() -> dict:
+    return {"pin_required": bool(settings.operator_pin.strip())}
+
+
 @app.get("/api/health")
 async def get_health() -> dict:
     return {
@@ -237,7 +263,7 @@ async def get_health() -> dict:
     }
 
 
-@app.get("/api/status")
+@app.get("/api/status", dependencies=[Depends(require_operator)])
 async def get_status() -> dict:
     pi_status = pi_hub.get_status()
     return {
@@ -298,7 +324,7 @@ async def websocket_pi_endpoint(websocket: WebSocket) -> None:
             await pi_hub.unregister(websocket)
 
 
-@app.post("/api/command")
+@app.post("/api/command", dependencies=[Depends(require_operator)])
 async def post_command(req: TextCommandRequest) -> dict:
     decision = intent_engine.analyze(
         req.text,
@@ -312,7 +338,7 @@ async def post_command(req: TextCommandRequest) -> dict:
     )
 
 
-@app.post("/api/voice-audio")
+@app.post("/api/voice-audio", dependencies=[Depends(require_operator)])
 async def post_voice_audio(
     file: UploadFile = File(...),
     source_device: str = Form("operator-web"),
@@ -340,7 +366,7 @@ async def post_voice_audio(
     return res
 
 
-@app.post("/api/emergency-stop")
+@app.post("/api/emergency-stop", dependencies=[Depends(require_operator)])
 async def post_emergency_stop(req: SimpleActionRequest | None = None) -> dict:
     source_device = req.source_device if req else "operator-web"
     intent_engine.clear_pending()
@@ -356,7 +382,7 @@ async def post_emergency_stop(req: SimpleActionRequest | None = None) -> dict:
     return await _execute_decision(decision, source_device=source_device, stt_kaynagi="acil_buton")
 
 
-@app.post("/api/reset-estop")
+@app.post("/api/reset-estop", dependencies=[Depends(require_operator)])
 async def post_reset_estop(req: SimpleActionRequest | None = None) -> dict:
     source_device = req.source_device if req else "operator-web"
     decision = IntentDecision(
@@ -371,7 +397,7 @@ async def post_reset_estop(req: SimpleActionRequest | None = None) -> dict:
     return await _execute_decision(decision, source_device=source_device, stt_kaynagi="arayuz_buton")
 
 
-@app.post("/api/simulator/reset")
+@app.post("/api/simulator/reset", dependencies=[Depends(require_operator)])
 async def post_simulator_reset(req: SimpleActionRequest | None = None) -> dict:
     source_device = req.source_device if req else "operator-web"
     intent_engine.clear_pending()
@@ -387,12 +413,12 @@ async def post_simulator_reset(req: SimpleActionRequest | None = None) -> dict:
     return await _execute_decision(decision, source_device=source_device, stt_kaynagi="arayuz_buton")
 
 
-@app.get("/api/logs")
+@app.get("/api/logs", dependencies=[Depends(require_operator)])
 async def get_logs(limit: int = Query(default=50, ge=1, le=500)) -> dict:
     return {"logs": command_logger.read_recent(limit=limit)}
 
 
-@app.get("/api/logs/export")
+@app.get("/api/logs/export", dependencies=[Depends(require_operator)])
 async def export_logs() -> Response:
     records = command_logger.read_all()
     pretty = json.dumps(records, ensure_ascii=False, indent=2)
@@ -403,7 +429,7 @@ async def export_logs() -> Response:
     )
 
 
-@app.delete("/api/logs")
+@app.delete("/api/logs", dependencies=[Depends(require_operator)])
 async def delete_logs() -> dict:
     command_logger.clear()
     return {"ok": True, "logs": []}

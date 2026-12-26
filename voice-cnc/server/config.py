@@ -65,6 +65,7 @@ class ServerSettings:
     port: int = _get_int("PORT", 8000)
 
     device_token: str = os.getenv("DEVICE_TOKEN", "degistir-guclu-bir-sifre")
+    operator_pin: str = os.getenv("OPERATOR_PIN", "")
     pi_command_timeout_sec: float = _get_float("PI_COMMAND_TIMEOUT_SEC", 10.0)
 
     whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "The0Sanity/sesmetin-v2-turbo-ct2")

@@ -372,9 +372,54 @@
     }
     .st-IPTAL_EDILDI { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
     .cmd-out { margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: #7dd3fc; }
+
+    .auth-modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 9, 15, 0.88);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      padding: 16px;
+    }
+    .auth-modal.active { display: flex; }
+    .auth-card {
+      width: 100%;
+      max-width: 360px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .auth-card h2 { margin: 0 0 6px; font-size: 1.05rem; }
+    .auth-card p { margin: 0 0 14px; font-size: 0.84rem; color: var(--muted); }
+    .auth-card input {
+      width: 100%;
+      margin-bottom: 10px;
+      background: #0a0f16;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+    }
+    .auth-error { color: #fca5a5; font-size: 0.8rem; min-height: 18px; margin-bottom: 8px; }
   </style>
 </head>
 <body>
+  <div id="authModal" class="auth-modal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <form id="authForm" class="auth-card">
+      <h2 id="authTitle">Operatör Girişi</h2>
+      <p>Bu CNC kontrol paneli şifre korumalıdır. Devam etmek için <code>OPERATOR_PIN</code> değerini girin.</p>
+      <input id="authPinInput" type="password" placeholder="Operatör şifresi" autocomplete="current-password" required />
+      <div id="authError" class="auth-error"></div>
+      <button class="btn btn-primary" type="submit" style="width: 100%;">Giriş Yap</button>
+    </form>
+  </div>
+
   <header>
     <div class="brand">
       <h1>CNC Türkçe Sesli Kontrol — Hetzner Sunucu</h1>
@@ -385,6 +430,7 @@
       <span id="headerStateBadge" class="badge state-OFFLINE">BEKLENİYOR</span>
       <span id="headerSpindleBadge" class="pill">Spindle: <strong class="spindle-off">-</strong></span>
       <span id="sttBadge" class="pill">STT: <strong>faster-whisper</strong></span>
+      <button id="btnLock" class="btn" type="button" style="display: none; padding: 5px 10px; font-size: 0.76rem;">Kilitle</button>
     </div>
   </header>
 
@@ -510,7 +556,7 @@
         <div class="card-title">
           <span>Komut Geçmişi (logs/commands.jsonl)</span>
           <div style="display: flex; gap: 8px;">
-            <a class="btn" href="/api/logs/export" style="text-decoration: none; padding: 5px 10px; font-size: 0.78rem;">JSON İndir</a>
+            <button id="btnExportLogs" class="btn" type="button" style="padding: 5px 10px; font-size: 0.78rem;">JSON İndir</button>
             <button id="btnClearLogs" class="btn" type="button" style="padding: 5px 10px; font-size: 0.78rem;">Temizle</button>
           </div>
         </div>
@@ -529,6 +575,8 @@
       vuAudioCtx: null,
       vuRafId: null,
       previewUrl: null,
+      pinRequired: false,
+      operatorPin: sessionStorage.getItem("cnc_operator_pin") || "",
     };
 
     const el = {
@@ -567,8 +615,40 @@
       textCmdInput: document.getElementById("textCmdInput"),
       latestJsonPre: document.getElementById("latestJsonPre"),
       logList: document.getElementById("logList"),
+      btnExportLogs: document.getElementById("btnExportLogs"),
       btnClearLogs: document.getElementById("btnClearLogs"),
+      authModal: document.getElementById("authModal"),
+      authForm: document.getElementById("authForm"),
+      authPinInput: document.getElementById("authPinInput"),
+      authError: document.getElementById("authError"),
+      btnLock: document.getElementById("btnLock"),
     };
+
+    function openAuthModal(errMsg = "") {
+      el.authError.textContent = errMsg;
+      el.authModal.classList.add("active");
+      setTimeout(() => el.authPinInput.focus(), 50);
+    }
+
+    function closeAuthModal() {
+      el.authError.textContent = "";
+      el.authModal.classList.remove("active");
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (state.operatorPin) {
+        headers.set("X-Operator-Pin", state.operatorPin);
+      }
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401) {
+        state.pinRequired = true;
+        el.btnLock.style.display = "inline-flex";
+        openAuthModal("Şifre gerekli veya hatalı.");
+        throw new Error("UNAUTHORIZED");
+      }
+      return res;
+    }
 
     function showAlert(msg) {
       el.alertBox.textContent = msg || "";
@@ -718,51 +798,60 @@
     }
 
     async function pollStatus() {
+      if (state.pinRequired && !state.operatorPin) return;
       try {
-        const res = await fetch("/api/status");
+        const res = await apiFetch("/api/status");
         const data = await res.json();
         updatePiAndMachineUI(data.pi, data.machine);
         updateSttBadge(data.stt);
       } catch (_err) {
-        // Sunucu geçici erişilemezse sessiz geç
+        // Sunucu geçici erişilemez veya yetkisiz ise sessiz geç
       }
     }
 
     async function refreshAll() {
-      const [statusRes, logsRes] = await Promise.all([fetch("/api/status"), fetch("/api/logs")]);
-      const statusData = await statusRes.json();
-      const logsData = await logsRes.json();
-      updatePiAndMachineUI(statusData.pi, statusData.machine);
-      updateSttBadge(statusData.stt);
-      updatePendingUI(statusData.pending);
-      renderLogs(logsData.logs || []);
-      if (logsData.logs && logsData.logs.length > 0) {
-        renderLatestRecord(logsData.logs[0]);
+      try {
+        const [statusRes, logsRes] = await Promise.all([apiFetch("/api/status"), apiFetch("/api/logs")]);
+        const statusData = await statusRes.json();
+        const logsData = await logsRes.json();
+        updatePiAndMachineUI(statusData.pi, statusData.machine);
+        updateSttBadge(statusData.stt);
+        updatePendingUI(statusData.pending);
+        renderLogs(logsData.logs || []);
+        if (logsData.logs && logsData.logs.length > 0) {
+          renderLatestRecord(logsData.logs[0]);
+        }
+      } catch (_err) {
+        // Auth modal açılmış olabilir
       }
     }
 
     async function refreshLogs() {
-      const logsRes = await fetch("/api/logs");
+      const logsRes = await apiFetch("/api/logs");
       const logsData = await logsRes.json();
       renderLogs(logsData.logs || []);
     }
 
     async function sendTextCommand(text) {
       showAlert("");
-      const res = await fetch("/api/command", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, stt_confidence: 1.0, stt_kaynagi: "metin_test", source_device: "operator-web" }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showAlert(data.detail || "Komut işlenirken hata oluştu.");
-        return;
+      try {
+        const res = await apiFetch("/api/command", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, stt_confidence: 1.0, stt_kaynagi: "metin_test", source_device: "operator-web" }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showAlert(data.detail || "Komut işlenirken hata oluştu.");
+          return;
+        }
+        updatePiAndMachineUI(data.pi, data.machine);
+        updatePendingUI(data.pending);
+        renderLatestRecord(data.record);
+        await refreshLogs();
+      } catch (err) {
+        if (err && err.message !== "UNAUTHORIZED") showAlert(String(err));
       }
-      updatePiAndMachineUI(data.pi, data.machine);
-      updatePendingUI(data.pending);
-      renderLatestRecord(data.record);
-      await refreshLogs();
     }
 
     async function loadMicrophones() {
@@ -978,7 +1067,7 @@
             fd.append("file", wavBlob, "command.wav");
             fd.append("source_device", "operator-web");
 
-            const res = await fetch("/api/voice-audio", { method: "POST", body: fd });
+            const res = await apiFetch("/api/voice-audio", { method: "POST", body: fd });
             const data = await res.json();
             if (!res.ok) {
               el.interimBox.textContent = `Kayıt (${durationSec.toFixed(1)} sn, Seviye: %${levelPct}) çözümlenemedi.`;
@@ -1040,24 +1129,93 @@
     ]) {
       btn.addEventListener("click", async () => {
         showAlert("");
-        const res = await fetch(url, { method: "POST" });
-        const data = await res.json();
-        updatePiAndMachineUI(data.pi, data.machine);
-        updatePendingUI(data.pending);
-        renderLatestRecord(data.record);
-        await refreshLogs();
+        try {
+          const res = await apiFetch(url, { method: "POST" });
+          const data = await res.json();
+          updatePiAndMachineUI(data.pi, data.machine);
+          updatePendingUI(data.pending);
+          renderLatestRecord(data.record);
+          await refreshLogs();
+        } catch (_err) {
+          // Auth modal açılır
+        }
       });
     }
 
-    el.btnClearLogs.addEventListener("click", async () => {
-      await fetch("/api/logs", { method: "DELETE" });
-      renderLogs([]);
-      el.latestJsonPre.textContent = '{\n  "bilgi": "Loglar temizlendi."\n}';
+    el.btnExportLogs.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/logs/export");
+        const blob = await res.blob();
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = "cnc_voice_logs.json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(dlUrl);
+      } catch (_err) {
+        // Auth modal açılır
+      }
     });
 
-    loadMicrophones();
-    refreshAll();
-    setInterval(pollStatus, 2500);
+    el.btnClearLogs.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/logs", { method: "DELETE" });
+        renderLogs([]);
+        el.latestJsonPre.textContent = '{\n  "bilgi": "Loglar temizlendi."\n}';
+      } catch (_err) {
+        // Auth modal açılır
+      }
+    });
+
+    el.authForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pin = el.authPinInput.value.trim();
+      if (!pin) return;
+      state.operatorPin = pin;
+      try {
+        const res = await fetch("/api/status", { headers: { "X-Operator-Pin": pin } });
+        if (!res.ok) {
+          state.operatorPin = "";
+          el.authError.textContent = "Şifre hatalı, tekrar deneyin.";
+          return;
+        }
+        sessionStorage.setItem("cnc_operator_pin", pin);
+        el.authPinInput.value = "";
+        closeAuthModal();
+        await refreshAll();
+      } catch (_err) {
+        el.authError.textContent = "Sunucuya erişilemedi.";
+      }
+    });
+
+    el.btnLock.addEventListener("click", () => {
+      state.operatorPin = "";
+      sessionStorage.removeItem("cnc_operator_pin");
+      openAuthModal("");
+    });
+
+    async function bootstrap() {
+      loadMicrophones();
+      try {
+        const authRes = await fetch("/api/auth/info");
+        const authInfo = await authRes.json();
+        state.pinRequired = Boolean(authInfo.pin_required);
+        el.btnLock.style.display = state.pinRequired ? "inline-flex" : "none";
+        if (state.pinRequired && !state.operatorPin) {
+          openAuthModal("");
+          setInterval(pollStatus, 2500);
+          return;
+        }
+      } catch (_err) {
+        // sessiz geç
+      }
+      await refreshAll();
+      setInterval(pollStatus, 2500);
+    }
+
+    bootstrap();
   </script>
 </body>
 </html>

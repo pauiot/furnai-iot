@@ -1,0 +1,13 @@
+# Mevcut FurnAI IoT sunucusundaki Caddy konteyneri ile aynı iç ağa bağlanmak için override dosyası.
+# Kullanım (voice-cnc/ içinde):
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.furnai.yml up -d --build
+services:
+  cnc-server:
+    networks:
+      - default
+      - furnai_ic
+
+networks:
+  furnai_ic:
+    external: true
+    name: furnai-iot_ic

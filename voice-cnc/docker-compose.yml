@@ -6,11 +6,25 @@ services:
     container_name: cnc-voice-server
     env_file:
       - server/.env
+    # Docker'ın ufw'yi atlayıp portu tüm internete açmaması için yalnız localhost'a bağlanır.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8010:8000"
     volumes:
       - ./logs:/app/logs
       - whisper_cache:/root/.cache/huggingface
+    mem_limit: 4g
+    security_opt:
+      - "no-new-privileges:true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     restart: unless-stopped
 
 volumes:

@@ -1,0 +1,10 @@
+# Mevcut server/caddy/Caddyfile dosyasına eklenecek blok.
+# Cloudflare DNS: 'ses.iot' -> Hetzner sunucu IP'si (A kaydı, GRİ BULUT / Proxy KAPALI).
+# Turuncu bulut açık olursa Raspberry Pi WebSocket (/ws/pi) bağlantısı kesintiye uğrayabilir.
+
+ses.iot.baylivo.com {
+	request_body {
+		max_size 15MB
+	}
+	reverse_proxy cnc-voice-server:8000
+}
