@@ -1,0 +1,17 @@
+services:
+  cnc-server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: cnc-voice-server
+    env_file:
+      - server/.env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./logs:/app/logs
+      - whisper_cache:/root/.cache/huggingface
+    restart: unless-stopped
+
+volumes:
+  whisper_cache:

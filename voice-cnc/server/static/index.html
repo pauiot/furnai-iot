@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CNC Sesli Kontrol — Hetzner + Raspberry Pi</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --panel: #131b26;
+      --panel-2: #192433;
+      --border: #263549;
+      --text: #e6edf6;
+      --muted: #8ea3be;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --red: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #162235, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(19, 27, 38, 0.92);
+      backdrop-filter: blur(8px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand h1 { font-size: 1.05rem; margin: 0; }
+    .brand small { display: block; color: var(--muted); font-size: 0.78rem; }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      border: 1px solid transparent;
+    }
+    .pi-online { background: rgba(34, 197, 94, 0.18); color: #4ade80; border-color: rgba(34, 197, 94, 0.5); }
+    .pi-offline { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border-color: rgba(239, 68, 68, 0.55); }
+    .state-IDLE { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); }
+    .state-RUN { background: rgba(34, 197, 94, 0.16); color: #4ade80; border-color: rgba(34, 197, 94, 0.45); }
+    .state-HOLD { background: rgba(234, 179, 8, 0.16); color: #facc15; border-color: rgba(234, 179, 8, 0.45); }
+    .state-ESTOP { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border-color: rgba(239, 68, 68, 0.6); animation: pulseRed 1.3s infinite; }
+    .state-OFFLINE { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.35); }
+
+    @keyframes pulseRed {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+      50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+    }
+
+    .pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+    .pill strong { font-family: var(--mono); }
+    .spindle-on { color: #4ade80; }
+    .spindle-off { color: var(--muted); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: 16px;
+      padding: 16px 20px 28px;
+      max-width: 1480px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1024px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    .card-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 0 0 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }
+
+    .dro-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .dro-box {
+      background: #0a0f16;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .dro-box span { display: block; font-size: 0.74rem; color: var(--muted); margin-bottom: 2px; }
+    .dro-box strong { font-family: var(--mono); font-size: 1.35rem; color: #67e8f9; }
+
+    .viz-wrap {
+      display: grid;
+      grid-template-columns: 1.4fr 0.8fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 600px) {
+      .viz-wrap { grid-template-columns: 1fr; }
+    }
+    .viz-box {
+      background: #090e15;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      text-align: center;
+    }
+    .viz-box small { display: block; color: var(--muted); font-size: 0.74rem; margin-bottom: 4px; }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); background: #203044; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #0369a1; }
+
+    .btn-estop {
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      border: 2px solid #fca5a5;
+      color: #fff;
+      font-size: 0.95rem;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      padding: 12px 16px;
+      flex: 1;
+    }
+    .btn-estop:hover:not(:disabled) { background: linear-gradient(135deg, #ef4444, #b91c1c); border-color: #fff; }
+
+    .safety-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: stretch; }
+
+    .mic-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .mic-row select {
+      flex: 1;
+      min-width: 0;
+      background: #0a0f16;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.82rem;
+      outline: none;
+    }
+    .vu-wrap {
+      height: 8px;
+      width: 100%;
+      background: #0a0f16;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .vu-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #22c55e, #eab308 70%, #ef4444);
+      transition: width 0.06s linear;
+    }
+    #audioPreview {
+      width: 100%;
+      height: 34px;
+      margin-bottom: 10px;
+      display: none;
+    }
+    #audioPreview.active { display: block; }
+
+    .mic-btn {
+      width: 100%;
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      background: linear-gradient(135deg, #0f2942, #113a5d);
+      color: #e0f2fe;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .mic-btn.recording {
+      background: linear-gradient(135deg, #7f1d1d, #b91c1c);
+      border-color: #fca5a5;
+      color: #fff;
+      animation: pulseRed 1.1s infinite;
+    }
+    .mic-btn.busy { opacity: 0.7; cursor: wait; }
+
+    .interim-box {
+      min-height: 24px;
+      font-size: 0.85rem;
+      color: #93c5fd;
+      margin-bottom: 10px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px dashed var(--border);
+    }
+
+    .pending-box {
+      display: none;
+      margin-bottom: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: rgba(234, 179, 8, 0.14);
+      border: 1px solid rgba(234, 179, 8, 0.55);
+      color: #fef08a;
+    }
+    .pending-box.active { display: block; }
+    .pending-box strong { display: block; margin-bottom: 4px; }
+
+    .alert-box {
+      display: none;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fecaca;
+      font-size: 0.86rem;
+    }
+    .alert-box.active { display: block; }
+
+    .text-cmd-form { display: flex; gap: 8px; margin-bottom: 12px; }
+    input[type="text"] {
+      flex: 1;
+      background: #0a0f16;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.9rem;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); color: #fff; }
+
+    pre.json-view {
+      margin: 0;
+      background: #080c12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: #bae6fd;
+      overflow-x: auto;
+      max-height: 310px;
+    }
+
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 430px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .log-item {
+      background: #0c121b;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+    }
+    .log-item:hover { border-color: var(--accent); }
+    .log-item-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .log-item-main {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+    }
+    .status-tag {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: var(--mono);
+    }
+    .st-UYGULANDI { background: rgba(34, 197, 94, 0.18); color: #4ade80; }
+    .st-MESAFE_BEKLENIYOR, .st-YON_BEKLENIYOR { background: rgba(234, 179, 8, 0.18); color: #facc15; }
+    .st-ANLASILAMADI, .st-REDDEDILDI_DURUM, .st-REDDEDILDI_LIMIT, .st-PI_CEVRIMDISI, .st-PI_ZAMAN_ASIMI {
+      background: rgba(239, 68, 68, 0.18);
+      color: #f87171;
+    }
+    .st-IPTAL_EDILDI { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+    .cmd-out { margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: #7dd3fc; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>CNC Türkçe Sesli Kontrol — Hetzner Sunucu</h1>
+      <small>Self-hosted faster-whisper → WebSocket → Raspberry Pi CM5 → Mach3</small>
+    </div>
+    <div class="header-actions">
+      <span id="piBadge" class="badge pi-offline">Pi ÇEVRİMDIŞI</span>
+      <span id="headerStateBadge" class="badge state-OFFLINE">BEKLENİYOR</span>
+      <span id="headerSpindleBadge" class="pill">Spindle: <strong class="spindle-off">-</strong></span>
+      <span id="sttBadge" class="pill">STT: <strong>faster-whisper</strong></span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <div class="stack">
+      <section class="card">
+        <div class="card-title">
+          <span>Uzak Raspberry Pi / Mach3 Durumu</span>
+          <span id="lastMach3Cmd" style="font-family: var(--mono); font-size: 0.75rem; color: #7dd3fc;">Bağlantı bekleniyor</span>
+        </div>
+
+        <div class="dro-grid">
+          <div class="dro-box"><span>X EKSENİ (mm)</span><strong id="droX">0.00</strong></div>
+          <div class="dro-box"><span>Y EKSENİ (mm)</span><strong id="droY">0.00</strong></div>
+          <div class="dro-box"><span>Z EKSENİ (mm)</span><strong id="droZ">0.00</strong></div>
+        </div>
+
+        <div class="viz-wrap">
+          <div class="viz-box">
+            <small>X / Y Tabla Görünümü (-300 .. +300 mm)</small>
+            <svg viewBox="0 0 220 180" width="100%" height="165">
+              <rect x="10" y="10" width="200" height="160" fill="#0d1520" stroke="#263549" rx="6" />
+              <line x1="110" y1="10" x2="110" y2="170" stroke="#1e293b" stroke-dasharray="4 3" />
+              <line x1="10" y1="90" x2="210" y2="90" stroke="#1e293b" stroke-dasharray="4 3" />
+              <circle cx="110" cy="90" r="3" fill="#475569" />
+              <text x="115" y="86" fill="#64748b" font-size="9">0,0</text>
+              <text x="186" y="86" fill="#475569" font-size="9">+X</text>
+              <text x="14" y="86" fill="#475569" font-size="9">-X</text>
+              <text x="114" y="21" fill="#475569" font-size="9">+Y</text>
+              <text x="114" y="165" fill="#475569" font-size="9">-Y</text>
+              <line id="xyCrossV" x1="110" y1="10" x2="110" y2="170" stroke="#38bdf8" stroke-opacity="0.25" />
+              <line id="xyCrossH" x1="10" y1="90" x2="210" y2="90" stroke="#38bdf8" stroke-opacity="0.25" />
+              <circle id="xyHead" cx="110" cy="90" r="7" fill="#64748b" stroke="#e0f2fe" stroke-width="2" />
+            </svg>
+          </div>
+          <div class="viz-box">
+            <small>Z Yüksekliği (-100 .. +100 mm)</small>
+            <svg viewBox="0 0 130 180" width="100%" height="165">
+              <rect x="10" y="10" width="110" height="160" fill="#0d1520" stroke="#263549" rx="6" />
+              <line id="safeZLine" x1="14" y1="50" x2="116" y2="50" stroke="#22c55e" stroke-dasharray="4 3" />
+              <text id="safeZLabel" x="16" y="45" fill="#4ade80" font-size="8.5">Safe Z</text>
+              <line x1="14" y1="90" x2="116" y2="90" stroke="#334155" />
+              <text x="16" y="86" fill="#64748b" font-size="8.5">Z=0</text>
+              <rect id="zCol" x="58" y="12" width="14" height="78" fill="#475569" rx="2" />
+              <polygon id="zTip" points="58,90 72,90 65,101" fill="#64748b" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="safety-bar">
+          <button id="btnEstop" class="btn btn-estop" type="button">ACİL DURDUR (E-STOP)</button>
+          <button id="btnResetEstop" class="btn" type="button" disabled>Reset Kaldır</button>
+          <button id="btnSimReset" class="btn" type="button">Simülatörü Sıfırla</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">
+          <span>Sesli &amp; Metin Komut (Hetzner Sunucu STT)</span>
+          <span id="sttStatusLabel" style="font-size: 0.75rem; color: #4ade80;">Yükleniyor...</span>
+        </div>
+
+        <div class="mic-row">
+          <select id="micSelect" aria-label="Mikrofon Seçimi">
+            <option value="">Varsayılan mikrofon</option>
+          </select>
+          <button id="refreshMicsBtn" class="btn" type="button" style="padding: 7px 10px; font-size: 0.78rem;">Yenile</button>
+        </div>
+
+        <button id="micBtn" class="mic-btn" type="button">
+          <span id="micIcon">🎤</span>
+          <span id="micLabel">Konuşmaya Başla (Sunucu Whisper)</span>
+        </button>
+
+        <div class="vu-wrap" title="Canlı mikrofon ses seviyesi">
+          <div id="vuBar" class="vu-bar"></div>
+        </div>
+
+        <div id="interimBox" class="interim-box">Mikrofona basıp Türkçe komut verin veya aşağıdan yazarak test edin.</div>
+        <audio id="audioPreview" controls></audio>
+
+        <div id="pendingBox" class="pending-box">
+          <strong id="pendingQuestionText">Ne kadar gideyim?</strong>
+          <span id="pendingCountdown" style="font-size: 0.8rem;"></span>
+        </div>
+
+        <div id="alertBox" class="alert-box"></div>
+
+        <form id="textCmdForm" class="text-cmd-form">
+          <input id="textCmdInput" type="text" placeholder="Örn: frezeyi kaldır, x ekseninde sağa git, 25 milimetre..." autocomplete="off" />
+          <button class="btn btn-primary" type="submit">Gönder</button>
+        </form>
+
+        <div class="chips" id="quickChips">
+          <button type="button" class="chip" data-cmd="Başlat">Başlat</button>
+          <button type="button" class="chip" data-cmd="Beklemeye al">Beklemeye al</button>
+          <button type="button" class="chip" data-cmd="Devam et">Devam et</button>
+          <button type="button" class="chip" data-cmd="Frezeyi kaldır">Frezeyi kaldır</button>
+          <button type="button" class="chip" data-cmd="X ekseninde sağa git">X sağa git (soru sorar)</button>
+          <button type="button" class="chip" data-cmd="25 milimetre">25 milimetre</button>
+          <button type="button" class="chip" data-cmd="Y ileri 2 santim">Y ileri 2 santim</button>
+          <button type="button" class="chip" data-cmd="Sıfıra git">Sıfıra git</button>
+          <button type="button" class="chip" data-cmd="Spindle aç">Spindle aç</button>
+          <button type="button" class="chip" data-cmd="Spindle kapat">Spindle kapat</button>
+          <button type="button" class="chip" data-cmd="Durum ne">Durum ne</button>
+          <button type="button" class="chip" data-cmd="Durdur">Durdur</button>
+          <button type="button" class="chip" data-cmd="İptal">İptal</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="card">
+        <div class="card-title">
+          <span>Son Komut JSON Çıktısı (Sunucu → Raspberry Pi)</span>
+        </div>
+        <pre id="latestJsonPre" class="json-view">{
+  "bilgi": "Henüz komut gönderilmedi."
+}</pre>
+      </section>
+
+      <section class="card" style="flex: 1;">
+        <div class="card-title">
+          <span>Komut Geçmişi (logs/commands.jsonl)</span>
+          <div style="display: flex; gap: 8px;">
+            <a class="btn" href="/api/logs/export" style="text-decoration: none; padding: 5px 10px; font-size: 0.78rem;">JSON İndir</a>
+            <button id="btnClearLogs" class="btn" type="button" style="padding: 5px 10px; font-size: 0.78rem;">Temizle</button>
+          </div>
+        </div>
+        <div id="logList" class="log-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      recording: false,
+      mediaRecorder: null,
+      mediaStream: null,
+      audioChunks: [],
+      pendingTimer: null,
+      vuAudioCtx: null,
+      vuRafId: null,
+      previewUrl: null,
+    };
+
+    const el = {
+      piBadge: document.getElementById("piBadge"),
+      headerStateBadge: document.getElementById("headerStateBadge"),
+      headerSpindleBadge: document.getElementById("headerSpindleBadge"),
+      sttBadge: document.getElementById("sttBadge"),
+      sttStatusLabel: document.getElementById("sttStatusLabel"),
+      lastMach3Cmd: document.getElementById("lastMach3Cmd"),
+      droX: document.getElementById("droX"),
+      droY: document.getElementById("droY"),
+      droZ: document.getElementById("droZ"),
+      xyHead: document.getElementById("xyHead"),
+      xyCrossV: document.getElementById("xyCrossV"),
+      xyCrossH: document.getElementById("xyCrossH"),
+      zCol: document.getElementById("zCol"),
+      zTip: document.getElementById("zTip"),
+      safeZLine: document.getElementById("safeZLine"),
+      safeZLabel: document.getElementById("safeZLabel"),
+      btnEstop: document.getElementById("btnEstop"),
+      btnResetEstop: document.getElementById("btnResetEstop"),
+      btnSimReset: document.getElementById("btnSimReset"),
+      micSelect: document.getElementById("micSelect"),
+      refreshMicsBtn: document.getElementById("refreshMicsBtn"),
+      vuBar: document.getElementById("vuBar"),
+      audioPreview: document.getElementById("audioPreview"),
+      micBtn: document.getElementById("micBtn"),
+      micIcon: document.getElementById("micIcon"),
+      micLabel: document.getElementById("micLabel"),
+      interimBox: document.getElementById("interimBox"),
+      pendingBox: document.getElementById("pendingBox"),
+      pendingQuestionText: document.getElementById("pendingQuestionText"),
+      pendingCountdown: document.getElementById("pendingCountdown"),
+      alertBox: document.getElementById("alertBox"),
+      textCmdForm: document.getElementById("textCmdForm"),
+      textCmdInput: document.getElementById("textCmdInput"),
+      latestJsonPre: document.getElementById("latestJsonPre"),
+      logList: document.getElementById("logList"),
+      btnClearLogs: document.getElementById("btnClearLogs"),
+    };
+
+    function showAlert(msg) {
+      el.alertBox.textContent = msg || "";
+      el.alertBox.classList.toggle("active", Boolean(msg));
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    function updatePiAndMachineUI(pi, machine) {
+      const online = Boolean(pi && pi.bagli);
+      el.piBadge.textContent = online ? `Pi BAĞLI: ${pi.device_id}` : "Pi ÇEVRİMDIŞI";
+      el.piBadge.className = `badge ${online ? "pi-online" : "pi-offline"}`;
+
+      if (!machine) {
+        el.headerStateBadge.textContent = online ? "IDLE?" : "BEKLENİYOR";
+        el.headerStateBadge.className = "badge state-OFFLINE";
+        el.headerSpindleBadge.innerHTML = 'Spindle: <strong class="spindle-off">-</strong>';
+        el.lastMach3Cmd.textContent = online ? "Durum okunuyor" : "Pi bağlantısı bekleniyor";
+        el.btnResetEstop.disabled = true;
+        return;
+      }
+
+      const durum = machine.durum || "IDLE";
+      el.headerStateBadge.textContent = durum;
+      el.headerStateBadge.className = `badge state-${durum}`;
+
+      const spindleOn = Boolean(machine.spindle_acik);
+      el.headerSpindleBadge.innerHTML = spindleOn
+        ? 'Spindle: <strong class="spindle-on">AÇIK</strong>'
+        : 'Spindle: <strong class="spindle-off">KAPALI</strong>';
+
+      const safeZ = Number(machine.safe_z_mm ?? 50);
+      el.lastMach3Cmd.textContent = machine.son_mach3_komutu || "Hazır";
+      el.btnResetEstop.disabled = durum !== "ESTOP";
+
+      const pos = machine.konum || { X: 0, Y: 0, Z: 0 };
+      el.droX.textContent = Number(pos.X).toFixed(2);
+      el.droY.textContent = Number(pos.Y).toFixed(2);
+      el.droZ.textContent = Number(pos.Z).toFixed(2);
+
+      const cx = 110 + (Math.max(-300, Math.min(300, pos.X)) / 300) * 95;
+      const cy = 90 - (Math.max(-300, Math.min(300, pos.Y)) / 300) * 75;
+      el.xyHead.setAttribute("cx", cx.toFixed(1));
+      el.xyHead.setAttribute("cy", cy.toFixed(1));
+      el.xyHead.setAttribute("fill", spindleOn ? "#22c55e" : (durum === "ESTOP" ? "#ef4444" : "#38bdf8"));
+      el.xyCrossV.setAttribute("x1", cx.toFixed(1));
+      el.xyCrossV.setAttribute("x2", cx.toFixed(1));
+      el.xyCrossH.setAttribute("y1", cy.toFixed(1));
+      el.xyCrossH.setAttribute("y2", cy.toFixed(1));
+
+      const zToSvgY = (zVal) => 90 - (Math.max(-100, Math.min(100, zVal)) / 100) * 70;
+      const zTipY = zToSvgY(pos.Z);
+      el.zCol.setAttribute("height", Math.max(8, zTipY - 12).toFixed(1));
+      el.zTip.setAttribute("points", `58,${zTipY.toFixed(1)} 72,${zTipY.toFixed(1)} 65,${(zTipY + 11).toFixed(1)}`);
+      el.zTip.setAttribute("fill", spindleOn ? "#22c55e" : "#38bdf8");
+
+      const safeZy = zToSvgY(safeZ);
+      el.safeZLine.setAttribute("y1", safeZy.toFixed(1));
+      el.safeZLine.setAttribute("y2", safeZy.toFixed(1));
+      el.safeZLabel.setAttribute("y", (safeZy - 4).toFixed(1));
+    }
+
+    function updateSttBadge(stt) {
+      if (!stt) return;
+      const shortModel = String(stt.model || "").split("/").pop();
+      el.sttBadge.innerHTML = `STT: <strong>${escapeHtml(shortModel)}</strong> (${escapeHtml(stt.device)})`;
+      if (!stt.hazir) {
+        el.sttStatusLabel.textContent = "faster-whisper kurulu değil";
+        el.sttStatusLabel.style.color = "#f87171";
+      } else if (stt.yuklu) {
+        el.sttStatusLabel.textContent = `Model hazır (${shortModel})`;
+        el.sttStatusLabel.style.color = "#4ade80";
+      } else {
+        el.sttStatusLabel.textContent = `İlk seste yüklenecek (${shortModel})`;
+        el.sttStatusLabel.style.color = "#facc15";
+      }
+    }
+
+    function updatePendingUI(pending) {
+      if (state.pendingTimer) {
+        clearInterval(state.pendingTimer);
+        state.pendingTimer = null;
+      }
+      if (!pending) {
+        el.pendingBox.classList.remove("active");
+        return;
+      }
+      el.pendingQuestionText.textContent = pending.soru;
+      el.pendingBox.classList.add("active");
+      let remaining = Number(pending.kalan_sure_sn || 0);
+      el.pendingCountdown.textContent = `Cevap bekleniyor (${remaining.toFixed(0)} sn) — Örn: "25 milimetre" veya "iptal"`;
+      state.pendingTimer = setInterval(() => {
+        remaining = Math.max(0, remaining - 1);
+        el.pendingCountdown.textContent = `Cevap bekleniyor (${remaining.toFixed(0)} sn) — Örn: "25 milimetre" veya "iptal"`;
+        if (remaining <= 0) {
+          clearInterval(state.pendingTimer);
+          state.pendingTimer = null;
+          el.pendingBox.classList.remove("active");
+        }
+      }, 1000);
+    }
+
+    function renderLatestRecord(record) {
+      if (!record) return;
+      el.latestJsonPre.textContent = JSON.stringify(record, null, 2);
+    }
+
+    function renderLogs(logs) {
+      el.logList.innerHTML = "";
+      if (!logs || logs.length === 0) {
+        el.logList.innerHTML = '<div style="color: var(--muted); font-size: 0.84rem;">Henüz kayıt yok.</div>';
+        return;
+      }
+      for (const item of logs) {
+        const div = document.createElement("div");
+        div.className = "log-item";
+        const ratio = item.anlama_orani ? `${Math.round(item.anlama_orani.genel_oran * 100)}%` : "-";
+        const machCmds = (item.gonderilen_cikti && item.gonderilen_cikti.mach3_komutlari) || [];
+        const outText = machCmds.length > 0
+          ? machCmds.join(" | ")
+          : (item.gonderilen_cikti && (item.gonderilen_cikti.soru || item.gonderilen_cikti.cnc_yaniti)) || "-";
+        const timeStr = (item.timestamp || "").replace("T", " ").slice(0, 19);
+
+        div.innerHTML = `
+          <div class="log-item-top">
+            <span>${timeStr} • ${escapeHtml(item.stt_kaynagi || "-")} • Pi: ${escapeHtml(item.pi_device_id || "yok")}</span>
+            <span>Güven: <strong>${ratio}</strong></span>
+          </div>
+          <div class="log-item-main">
+            <div>
+              <strong>"${escapeHtml(item.verilen_komut || "")}"</strong>
+              <span style="color: var(--muted);"> → ${escapeHtml(item.anlasilan_komut || "TANINMADI")}</span>
+            </div>
+            <span class="status-tag st-${escapeHtml(item.durum || "ANLASILAMADI")}">${escapeHtml(item.durum || "")}</span>
+          </div>
+          <div class="cmd-out">${escapeHtml(outText)}</div>
+        `;
+        div.addEventListener("click", () => renderLatestRecord(item));
+        el.logList.appendChild(div);
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        updatePiAndMachineUI(data.pi, data.machine);
+        updateSttBadge(data.stt);
+      } catch (_err) {
+        // Sunucu geçici erişilemezse sessiz geç
+      }
+    }
+
+    async function refreshAll() {
+      const [statusRes, logsRes] = await Promise.all([fetch("/api/status"), fetch("/api/logs")]);
+      const statusData = await statusRes.json();
+      const logsData = await logsRes.json();
+      updatePiAndMachineUI(statusData.pi, statusData.machine);
+      updateSttBadge(statusData.stt);
+      updatePendingUI(statusData.pending);
+      renderLogs(logsData.logs || []);
+      if (logsData.logs && logsData.logs.length > 0) {
+        renderLatestRecord(logsData.logs[0]);
+      }
+    }
+
+    async function refreshLogs() {
+      const logsRes = await fetch("/api/logs");
+      const logsData = await logsRes.json();
+      renderLogs(logsData.logs || []);
+    }
+
+    async function sendTextCommand(text) {
+      showAlert("");
+      const res = await fetch("/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, stt_confidence: 1.0, stt_kaynagi: "metin_test", source_device: "operator-web" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showAlert(data.detail || "Komut işlenirken hata oluştu.");
+        return;
+      }
+      updatePiAndMachineUI(data.pi, data.machine);
+      updatePendingUI(data.pending);
+      renderLatestRecord(data.record);
+      await refreshLogs();
+    }
+
+    async function loadMicrophones() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const inputs = devices.filter((d) => d.kind === "audioinput");
+        const prevValue = el.micSelect.value;
+        el.micSelect.innerHTML = "";
+        if (inputs.length === 0) {
+          el.micSelect.innerHTML = '<option value="">Mikrofon bulunamadı</option>';
+          return;
+        }
+        inputs.forEach((d, idx) => {
+          const opt = document.createElement("option");
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `Mikrofon ${idx + 1}`;
+          el.micSelect.appendChild(opt);
+        });
+        if (prevValue && inputs.some((d) => d.deviceId === prevValue)) {
+          el.micSelect.value = prevValue;
+        }
+      } catch (_err) {
+        // sessiz geç
+      }
+    }
+
+    function startVuMeter(stream) {
+      stopVuMeter();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      const source = ctx.createMediaStreamSource(stream);
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      state.vuAudioCtx = ctx;
+
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        let peak = 0;
+        for (let i = 0; i < data.length; i++) {
+          const amp = Math.abs(data[i] - 128) / 128;
+          if (amp > peak) peak = amp;
+        }
+        const pct = Math.min(100, Math.round(peak * 160));
+        el.vuBar.style.width = `${pct}%`;
+        state.vuRafId = requestAnimationFrame(tick);
+      };
+      tick();
+    }
+
+    function stopVuMeter() {
+      if (state.vuRafId !== null) {
+        cancelAnimationFrame(state.vuRafId);
+        state.vuRafId = null;
+      }
+      if (state.vuAudioCtx) {
+        state.vuAudioCtx.close().catch(() => {});
+        state.vuAudioCtx = null;
+      }
+      el.vuBar.style.width = "0%";
+    }
+
+    async function blobToWav16k(blob) {
+      const arrayBuffer = await blob.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      try {
+        const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+        const targetRate = 16000;
+        const length = Math.max(1, Math.ceil(decoded.duration * targetRate));
+        const offline = new OfflineAudioContext(1, length, targetRate);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        const ch = rendered.getChannelData(0);
+
+        let peak = 0;
+        for (let i = 0; i < ch.length; i++) {
+          const v = Math.abs(ch[i]);
+          if (v > peak) peak = v;
+        }
+
+        // Kısık mikrofon sesini kırmadan nazikçe güçlendir
+        let samples = ch;
+        if (peak >= 0.004 && peak < 0.30) {
+          const gain = Math.min(6.0, 0.60 / peak);
+          samples = new Float32Array(ch.length);
+          for (let i = 0; i < ch.length; i++) {
+            samples[i] = Math.max(-1, Math.min(1, ch[i] * gain));
+          }
+        }
+
+        return {
+          wavBlob: encodeWavPCM16(samples, targetRate),
+          peak,
+          durationSec: decoded.duration,
+        };
+      } finally {
+        await audioCtx.close();
+      }
+    }
+
+    function encodeWavPCM16(samples, sampleRate) {
+      const buffer = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(buffer);
+      const writeStr = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+
+      let offset = 44;
+      for (let i = 0; i < samples.length; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        offset += 2;
+      }
+      return new Blob([buffer], { type: "audio/wav" });
+    }
+
+    function setMicUI(recording, busy = false) {
+      state.recording = recording;
+      el.micBtn.classList.toggle("recording", recording);
+      el.micBtn.classList.toggle("busy", busy);
+      el.micBtn.disabled = busy;
+      if (busy) {
+        el.micIcon.textContent = "⏳";
+        el.micLabel.textContent = "Sunucuda çözümleniyor...";
+      } else if (recording) {
+        el.micIcon.textContent = "⏹";
+        el.micLabel.textContent = "Dinliyor... Bitirmek için tekrar tıklayın";
+      } else {
+        el.micIcon.textContent = "🎤";
+        el.micLabel.textContent = "Konuşmaya Başla (Sunucu Whisper)";
+      }
+    }
+
+    async function startRecording() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showAlert("Mikrofon erişimi kullanılamıyor. Telefondan/uzaktan erişimde HTTPS (Caddy) gereklidir.");
+        return;
+      }
+      try {
+        const selectedDeviceId = el.micSelect.value;
+        // Ham mikrofon yakalama: WebRTC gürültü/yankı filtresi kısa Türkçe ünsüzleri bozar
+        const audioConstraints = selectedDeviceId
+          ? {
+              deviceId: { exact: selectedDeviceId },
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: true,
+            }
+          : {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: true,
+            };
+
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        // İzin verildikten sonra gerçek mikrofon isimlerini yükle
+        loadMicrophones();
+        state.mediaStream = stream;
+        state.audioChunks = [];
+        startVuMeter(stream);
+
+        const recorder = new MediaRecorder(stream);
+        state.mediaRecorder = recorder;
+
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) state.audioChunks.push(e.data);
+        };
+        recorder.onstop = async () => {
+          stopVuMeter();
+          stream.getTracks().forEach((t) => t.stop());
+          state.mediaStream = null;
+          state.mediaRecorder = null;
+          setMicUI(false, true);
+          try {
+            const rawBlob = new Blob(state.audioChunks, { type: recorder.mimeType || "audio/webm" });
+            const { wavBlob, peak, durationSec } = await blobToWav16k(rawBlob);
+            const levelPct = Math.min(100, Math.round(peak * 100));
+
+            if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+            state.previewUrl = URL.createObjectURL(wavBlob);
+            el.audioPreview.src = state.previewUrl;
+            el.audioPreview.classList.add("active");
+
+            if (peak < 0.004 || durationSec < 0.15) {
+              el.interimBox.textContent = `Kayıt alındı (${durationSec.toFixed(1)} sn, Seviye: %${levelPct}) — ses yok.`;
+              showAlert(
+                "Mikrofondan hiç ses gelmedi (Seviye: %0)! Yukarıdaki listeden başka bir mikrofon seçin veya Windows mikrofon sesini/iznini kontrol edin."
+              );
+              return;
+            }
+
+            const fd = new FormData();
+            fd.append("file", wavBlob, "command.wav");
+            fd.append("source_device", "operator-web");
+
+            const res = await fetch("/api/voice-audio", { method: "POST", body: fd });
+            const data = await res.json();
+            if (!res.ok) {
+              el.interimBox.textContent = `Kayıt (${durationSec.toFixed(1)} sn, Seviye: %${levelPct}) çözümlenemedi.`;
+              showAlert(data.detail || "Ses işlenemedi.");
+              return;
+            }
+            el.interimBox.textContent = `Algılanan (${data.stt_duration_ms} ms, Seviye: %${levelPct}): "${data.record.verilen_komut}"`;
+            updatePiAndMachineUI(data.pi, data.machine);
+            updatePendingUI(data.pending);
+            renderLatestRecord(data.record);
+            await refreshLogs();
+            await pollStatus();
+          } catch (err) {
+            showAlert(`Ses gönderim hatası: ${err.message || err}`);
+          } finally {
+            setMicUI(false, false);
+          }
+        };
+
+        recorder.start();
+        setMicUI(true, false);
+        el.interimBox.textContent = "Ses kaydediliyor... Yeşil çubuk hareket etmiyorsa başka mikrofon seçin.";
+      } catch (err) {
+        stopVuMeter();
+        showAlert(`Mikrofon açılamadı: ${err.message || err}`);
+        setMicUI(false, false);
+      }
+    }
+
+    el.refreshMicsBtn.addEventListener("click", loadMicrophones);
+
+    el.micBtn.addEventListener("click", () => {
+      showAlert("");
+      if (state.recording && state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+        state.mediaRecorder.stop();
+        return;
+      }
+      startRecording();
+    });
+
+    el.textCmdForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const val = el.textCmdInput.value.trim();
+      if (!val) return;
+      el.textCmdInput.value = "";
+      await sendTextCommand(val);
+    });
+
+    document.getElementById("quickChips").addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-cmd]");
+      if (!btn) return;
+      await sendTextCommand(btn.dataset.cmd);
+    });
+
+    for (const [btn, url] of [
+      [el.btnEstop, "/api/emergency-stop"],
+      [el.btnResetEstop, "/api/reset-estop"],
+      [el.btnSimReset, "/api/simulator/reset"],
+    ]) {
+      btn.addEventListener("click", async () => {
+        showAlert("");
+        const res = await fetch(url, { method: "POST" });
+        const data = await res.json();
+        updatePiAndMachineUI(data.pi, data.machine);
+        updatePendingUI(data.pending);
+        renderLatestRecord(data.record);
+        await refreshLogs();
+      });
+    }
+
+    el.btnClearLogs.addEventListener("click", async () => {
+      await fetch("/api/logs", { method: "DELETE" });
+      renderLogs([]);
+      el.latestJsonPre.textContent = '{\n  "bilgi": "Loglar temizlendi."\n}';
+    });
+
+    loadMicrophones();
+    refreshAll();
+    setInterval(pollStatus, 2500);
+  </script>
+</body>
+</html>

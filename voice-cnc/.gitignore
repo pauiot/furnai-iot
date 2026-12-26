@@ -1,0 +1,11 @@
+.venv/
+.env
+server/.env
+pi_agent/.env
+logs/
+models/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.wav
+.DS_Store
