@@ -1,0 +1,10 @@
+{
+ "ae_warn": 0.2296,
+ "temp_resid_warn_c": 7.6426,
+ "tool_ratio_warn": 1.297,
+ "bearing_ratio_warn": 9.2425,
+ "vacuum_warn_kpa": -60.0,
+ "ae_crit": 0.6887,
+ "temp_resid_crit_c": 12.6426,
+ "bearing_ratio_crit": 27.7276
+}

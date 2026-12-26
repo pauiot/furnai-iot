@@ -1,0 +1,6 @@
+tensorflow>=2.16
+pandas
+matplotlib
+scikit-learn
+jupyterlab
+jinja2

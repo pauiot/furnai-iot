@@ -1,0 +1,11 @@
+{
+ "train_rows": 70130,
+ "val_rows": 22411,
+ "epochs": 60,
+ "val_loss": 0.04143564775586128,
+ "tflite_bytes": 7000,
+ "params": 966,
+ "test_auc_per_second": 0.9345066539813252,
+ "tensorflow": "2.21.0",
+ "created_utc": "2026-12-22T07:40:15.477859+00:00"
+}

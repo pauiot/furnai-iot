@@ -1,0 +1,19 @@
+# Buyuk veya yeniden uretilebilen dosyalar
+raspberry-pi/data/*.sqlite*
+veri/*.sqlite*
+veri/cnc_guard_kaggle_data.zip
+raspberry-pi/results/
+raspberry-pi/reports/
+notebooklar/work/
+*.log
+
+# Paylasilmayacaklar
+_kisisel/
+ham_kayitlar/
+
+# Ortam
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
